@@ -1,0 +1,95 @@
+//! Paints one commit-graph row. Only rows inside the scroll viewport are painted, so cost is
+//! proportional to what is on screen, never to the length of history.
+
+use crate::theme::AppPalette;
+use egui::epaint::CubicBezierShape;
+use egui::{Color32, Painter, Pos2, Rect, Stroke};
+use git_core::GraphRow;
+
+const LANE_WIDTH: f32 = 14.0;
+const LEFT_PAD: f32 = 10.0;
+const LINE_WIDTH: f32 = 2.0;
+const MAX_GRAPH_WIDTH: f32 = 260.0;
+
+/// Width of the graph column for `max_lanes` lanes (clamped so a wide history cannot eat the log).
+pub fn graph_column_width(max_lanes: usize) -> f32 {
+    (LEFT_PAD * 2.0 + (max_lanes.max(1) as f32) * LANE_WIDTH).clamp(36.0, MAX_GRAPH_WIDTH)
+}
+
+fn link(painter: &Painter, from: Pos2, to: Pos2, color: Color32) {
+    let stroke = Stroke::new(LINE_WIDTH, color);
+    if (from.x - to.x).abs() < f32::EPSILON {
+        painter.line_segment([from, to], stroke);
+    } else {
+        let mid_y = (from.y + to.y) * 0.5;
+        painter.add(CubicBezierShape::from_points_stroke(
+            [from, Pos2::new(from.x, mid_y), Pos2::new(to.x, mid_y), to],
+            false,
+            Color32::TRANSPARENT,
+            stroke,
+        ));
+    }
+}
+
+/// Paints the lanes and node of one commit row into `rect` (the graph cell of that row).
+///
+/// Row contract (from `git_core::graph::compute_graph_layout`): lanes never move between rows,
+/// so the bottom of row N (`edges_down` + `pass_through_lanes`) meets the top of row N+1
+/// (`incoming_lanes` + `pass_through_lanes`) at the same x.
+pub fn paint_graph_row(
+    painter: &Painter,
+    rect: Rect,
+    row: &GraphRow,
+    is_merge: bool,
+    is_head: bool,
+    palette: &AppPalette,
+) {
+    let painter = painter.with_clip_rect(rect);
+    let top = rect.top();
+    let bottom = rect.bottom();
+    let cy = rect.center().y;
+    let lane_x = |lane: usize| rect.left() + LEFT_PAD + (lane as f32) * LANE_WIDTH;
+
+    for &(lane, color_idx) in &row.pass_through_lanes {
+        let x = lane_x(lane);
+        painter.line_segment(
+            [Pos2::new(x, top), Pos2::new(x, bottom)],
+            Stroke::new(LINE_WIDTH, palette.lane_color(color_idx)),
+        );
+    }
+
+    let node = Pos2::new(lane_x(row.lane), cy);
+
+    // Lanes that end in this commit (its children). None for a branch tip: no stub above it.
+    for &(lane, color_idx) in &row.incoming_lanes {
+        link(
+            &painter,
+            Pos2::new(lane_x(lane), top),
+            node,
+            palette.lane_color(color_idx),
+        );
+    }
+
+    for edge in &row.edges_down {
+        link(
+            &painter,
+            Pos2::new(lane_x(edge.from_lane), cy),
+            Pos2::new(lane_x(edge.to_lane), bottom),
+            palette.lane_color(edge.color_idx),
+        );
+    }
+
+    let color = palette.lane_color(row.color_idx);
+    let radius: f32 = if is_merge { 4.8 } else { 4.0 };
+    painter.circle_filled(node, radius, color);
+    if is_merge {
+        painter.circle_filled(node, 1.8, palette.bg_panel);
+    }
+    if is_head {
+        painter.circle_stroke(
+            node,
+            radius + 2.5,
+            Stroke::new(1.5_f32, palette.text_primary),
+        );
+    }
+}

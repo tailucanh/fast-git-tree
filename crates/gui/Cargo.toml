@@ -1,0 +1,16 @@
+[package]
+name = "fast-git-tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+crossbeam-channel = "0.5"
+eframe = "0.31"
+egui = "0.31"
+git-core = { path = "../git-core" }
+rfd = "0.15"
