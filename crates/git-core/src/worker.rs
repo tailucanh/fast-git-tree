@@ -38,6 +38,8 @@ pub enum WorkerRequest {
         token: CancelToken,
         repo_path: PathBuf,
         commit_oid: String,
+        /// Load just this file (one the budgeted commit diff left out).
+        only_file: Option<String>,
     },
 }
 
@@ -120,6 +122,7 @@ pub enum WorkerResponse {
         gen_id: u64,
         repo_path: PathBuf,
         commit_oid: String,
+        only_file: Option<String>,
         elapsed_ms: u128,
         result: crate::error::Result<Vec<DiffFile>>,
     },
@@ -227,12 +230,32 @@ impl RepoWorker {
     }
 
     pub fn request_commit_diff(&self, repo_path: PathBuf, commit_oid: String) -> u64 {
+        self.send_commit_diff(repo_path, commit_oid, None)
+    }
+
+    /// Loads one file of a commit whose budgeted diff left it out (`DiffFile::omitted`).
+    pub fn request_commit_file_diff(
+        &self,
+        repo_path: PathBuf,
+        commit_oid: String,
+        file: String,
+    ) -> u64 {
+        self.send_commit_diff(repo_path, commit_oid, Some(file))
+    }
+
+    fn send_commit_diff(
+        &self,
+        repo_path: PathBuf,
+        commit_oid: String,
+        only_file: Option<String>,
+    ) -> u64 {
         let token = self.sources_for(&repo_path).diffs.supersede();
         let gen_id = token.id();
         let _ = self.read_tx.send(WorkerRequest::LoadCommitDiff {
             token,
             repo_path,
             commit_oid,
+            only_file,
         });
         gen_id
     }
@@ -312,11 +335,17 @@ fn read_loop(rx: &Receiver<WorkerRequest>, tx: &Sender<WorkerResponse>, on_wake:
                 token,
                 repo_path,
                 commit_oid,
+                only_file,
             } => {
                 if token.is_cancelled() {
                     continue;
                 }
-                let result = GitEngine::diff_commit_cancellable(&repo_path, &commit_oid, &token);
+                let result = GitEngine::diff_commit_cancellable(
+                    &repo_path,
+                    &commit_oid,
+                    only_file.as_deref(),
+                    &token,
+                );
                 if token.is_cancelled() {
                     continue;
                 }
@@ -324,6 +353,7 @@ fn read_loop(rx: &Receiver<WorkerRequest>, tx: &Sender<WorkerResponse>, on_wake:
                     gen_id: token.id(),
                     repo_path,
                     commit_oid,
+                    only_file,
                     elapsed_ms: t0.elapsed().as_millis(),
                     result,
                 }

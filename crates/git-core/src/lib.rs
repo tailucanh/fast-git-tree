@@ -4,6 +4,7 @@ pub mod error;
 pub mod graph;
 pub mod models;
 pub mod repo;
+pub mod syntax;
 pub mod watcher;
 pub mod worker;
 

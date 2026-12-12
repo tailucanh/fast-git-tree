@@ -1,5 +1,5 @@
 use crate::cancel::CancelToken;
-use crate::diff::parse_git2_diff;
+use crate::diff::{ParseOptions, parse_git2_diff};
 use crate::error::{GitCoreError, Result};
 use crate::graph::compute_graph_layout;
 use crate::models::{
@@ -26,6 +26,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Ref labels keyed by the commit oid they point at (annotated tags peeled).
 pub type RefsByOid = HashMap<String, Vec<RefLabel>>;
+
+/// Lines of a commit diff loaded up front; files past this load when the user opens them.
+pub const COMMIT_LINE_BUDGET: usize = 30_000;
 
 pub struct GitEngine;
 
@@ -460,17 +463,25 @@ impl GitEngine {
             repo.diff_index_to_workdir(None, Some(&mut opts))?
         };
 
-        parse_git2_diff(&diff, None, cancel)
+        let parse = ParseOptions {
+            line_budget: None,
+            with_patches: true,
+        };
+        parse_git2_diff(&diff, parse, cancel)
     }
 
     pub fn diff_commit(path: &Path, commit_oid: &str) -> Result<Vec<DiffFile>> {
-        Self::diff_commit_cancellable(path, commit_oid, &CancelToken::never())
+        Self::diff_commit_cancellable(path, commit_oid, None, &CancelToken::never())
     }
 
     /// Diff of a commit against its first parent, with renames detected (like `git show -M`).
+    ///
+    /// Without `only_file`, hunks are loaded up to `COMMIT_LINE_BUDGET` lines; files past it come
+    /// back with `omitted = true`. With `only_file`, just that path is diffed, fully.
     pub fn diff_commit_cancellable(
         path: &Path,
         commit_oid: &str,
+        only_file: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<Vec<DiffFile>> {
         let repo = Self::open_repo(path)?;
@@ -480,13 +491,22 @@ impl GitEngine {
         let old_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
         let mut opts = DiffOptions::new();
         opts.context_lines(3);
+        if let Some(file) = only_file {
+            opts.pathspec(file).disable_pathspec_match(true);
+        }
         let mut diff =
             repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
         if cancel.is_cancelled() {
             return Err(GitCoreError::Cancelled);
         }
-        diff.find_similar(None)?;
-        parse_git2_diff(&diff, None, cancel)
+        if only_file.is_none() {
+            diff.find_similar(None)?;
+        }
+        let parse = ParseOptions {
+            line_budget: only_file.is_none().then_some(COMMIT_LINE_BUDGET),
+            with_patches: false,
+        };
+        parse_git2_diff(&diff, parse, cancel)
     }
 
     pub fn stage_file(path: &Path, file_path: &str) -> Result<()> {
@@ -1081,6 +1101,51 @@ mod tests {
         GitEngine::discard_hunk_patch(dir.path(), &diffs[0].hunks[0].raw_patch).unwrap();
         let now = std::fs::read_to_string(dir.path().join("m.txt")).unwrap();
         assert!(now.contains("l2\n") && now.contains("l19x\n"), "{now:?}");
+    }
+
+    #[test]
+    fn huge_commit_is_budgeted_and_files_load_one_by_one() {
+        let dir = init_test_repo();
+        let big: String = (0..12_000).map(|i| format!("let x{i} = {i};\n")).collect();
+        for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+            std::fs::write(dir.path().join(name), &big).unwrap();
+            GitEngine::stage_file(dir.path(), name).unwrap();
+        }
+        let oid = GitEngine::commit(dir.path(), "big", false).unwrap();
+
+        let files = GitEngine::diff_commit(dir.path(), &oid).unwrap();
+        let loaded: Vec<&str> = files
+            .iter()
+            .filter(|f| !f.omitted)
+            .map(|f| f.display_path.as_str())
+            .collect();
+        assert_eq!(
+            loaded,
+            ["a.rs", "b.rs", "c.rs"],
+            "budget of {COMMIT_LINE_BUDGET} lines"
+        );
+        let d = files.iter().find(|f| f.display_path == "d.rs").unwrap();
+        assert!(d.omitted && d.hunks.is_empty());
+        assert_eq!(files[0].language.as_deref(), Some("Rust"));
+        assert!(
+            files[0].hunks[0].raw_patch.is_empty(),
+            "commit diffs skip staging patches"
+        );
+        assert!(
+            !files[0].hunks[0].lines[0].spans.is_empty(),
+            "lines are highlighted"
+        );
+
+        let only = GitEngine::diff_commit_cancellable(
+            dir.path(),
+            &oid,
+            Some("d.rs"),
+            &CancelToken::never(),
+        )
+        .unwrap();
+        assert_eq!(only.len(), 1);
+        assert!(!only[0].omitted);
+        assert_eq!(only[0].additions, 12_000);
     }
 
     #[test]

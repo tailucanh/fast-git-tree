@@ -10,9 +10,12 @@ use git_core::{
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_RECENT: usize = 12;
+/// Row height of the file lists (virtualized with `show_rows`).
+const LIST_ROW_H: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkspaceView {
@@ -29,17 +32,20 @@ enum WorkingSelection {
 struct RepoTab {
     title: String,
     repo_path: PathBuf,
-    snapshot: Option<RepoSnapshot>,
+    /// Shared, so panels borrow it each frame without copying.
+    snapshot: Option<Arc<RepoSnapshot>>,
     commit_limit: usize,
     branch_filter: Option<String>,
     search_query: String,
     active_view: WorkspaceView,
     selected_commit_oid: Option<String>,
-    commit_diff_files: Vec<DiffFile>,
+    commit_diff_files: Vec<Arc<DiffFile>>,
+    /// Commit the diff above belongs to.
+    commit_diff_oid: Option<String>,
     selected_commit_file_idx: Option<usize>,
     commit_diff_view: VirtualDiffView,
     working_selection: Option<WorkingSelection>,
-    working_diff_files: Vec<DiffFile>,
+    working_diff_files: Vec<Arc<DiffFile>>,
     working_diff_view: VirtualDiffView,
     commit_message: String,
     amend_commit: bool,
@@ -60,7 +66,7 @@ struct RepoTab {
 }
 
 impl RepoTab {
-    fn new(repo_path: PathBuf, palette: &AppPalette) -> Self {
+    fn new(repo_path: PathBuf) -> Self {
         let title = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -82,11 +88,12 @@ impl RepoTab {
             active_view: WorkspaceView::History,
             selected_commit_oid: None,
             commit_diff_files: Vec::new(),
+            commit_diff_oid: None,
             selected_commit_file_idx: None,
-            commit_diff_view: VirtualDiffView::from_files(&[], palette),
+            commit_diff_view: VirtualDiffView::empty("commit_diff"),
             working_selection: None,
             working_diff_files: Vec::new(),
-            working_diff_view: VirtualDiffView::from_files(&[], palette),
+            working_diff_view: VirtualDiffView::empty("working_diff"),
             commit_message: String::new(),
             amend_commit: false,
             push_on_commit: false,
@@ -134,7 +141,22 @@ pub struct FastGitTreeApp {
     show_activity_log: bool,
     activity_log: VecDeque<String>,
     recent_repos: Vec<PathBuf>,
+    /// CPU time of the last frames' UI code, in ms (shown in the top bar).
+    ui_times: VecDeque<f32>,
+    bench: Option<Bench>,
 }
+
+/// `FGT_BENCH=<report file>` (optionally `FGT_BENCH_COMMIT=<oid>`): select that commit, scroll
+/// its diff three rows per frame for `BENCH_FRAMES` frames, write frame timings to the file.
+struct Bench {
+    out: PathBuf,
+    commit: Option<String>,
+    picked: bool,
+    samples: Vec<(f32, f32)>,
+    done: bool,
+}
+
+const BENCH_FRAMES: usize = 900;
 
 impl FastGitTreeApp {
     pub fn new(
@@ -160,6 +182,14 @@ impl FastGitTreeApp {
             show_activity_log: false,
             activity_log: VecDeque::with_capacity(200),
             recent_repos: load_recent_repos(),
+            ui_times: VecDeque::with_capacity(64),
+            bench: std::env::var_os("FGT_BENCH").map(|out| Bench {
+                out: PathBuf::from(out),
+                commit: std::env::var("FGT_BENCH_COMMIT").ok(),
+                picked: false,
+                samples: Vec::new(),
+                done: false,
+            }),
         };
 
         for p in initial_paths {
@@ -184,7 +214,7 @@ impl FastGitTreeApp {
             self.activate_tab(existing_idx);
             return;
         }
-        let mut tab = RepoTab::new(canonical.clone(), &self.palette);
+        let mut tab = RepoTab::new(canonical.clone());
         tab.latest_snap_gen = self.worker.request_snapshot(
             tab.repo_path.clone(),
             tab.commit_limit,
@@ -247,7 +277,7 @@ impl FastGitTreeApp {
                                 // Preserve or auto-select first commit / file diff cleanly.
                                 let prev_commit = tab.selected_commit_oid.clone();
                                 let first_commit = snap.commits.first().map(|c| c.oid.clone());
-                                tab.snapshot = Some(*snap);
+                                tab.snapshot = Some(Arc::from(snap));
 
                                 if tab.active_view == WorkspaceView::History {
                                     let target_oid = prev_commit
@@ -299,8 +329,10 @@ impl FastGitTreeApp {
                         tab.last_diff_ms = Some(elapsed_ms);
                         match result {
                             Ok(files) => {
+                                let files: Vec<Arc<DiffFile>> =
+                                    files.into_iter().map(Arc::new).collect();
                                 tab.working_diff_view =
-                                    VirtualDiffView::from_files(&files, &self.palette);
+                                    VirtualDiffView::new(files.clone(), None, "working_diff");
                                 tab.working_diff_files = files;
                             }
                             Err(e) => {
@@ -312,9 +344,10 @@ impl FastGitTreeApp {
                 WorkerResponse::CommitDiffLoaded {
                     gen_id,
                     repo_path,
+                    commit_oid,
+                    only_file,
                     elapsed_ms,
                     result,
-                    ..
                 } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.repo_path == repo_path) {
                         if gen_id < tab.latest_diff_gen {
@@ -322,12 +355,37 @@ impl FastGitTreeApp {
                         }
                         tab.last_diff_ms = Some(elapsed_ms);
                         match result {
-                            Ok(files) => {
-                                tab.selected_commit_file_idx = None;
-                                tab.commit_diff_view =
-                                    VirtualDiffView::from_files(&files, &self.palette);
-                                tab.commit_diff_files = files;
-                            }
+                            Ok(files) => match only_file {
+                                // One file the budgeted diff left out: splice it in.
+                                Some(path) => {
+                                    if tab.commit_diff_oid.as_deref() != Some(commit_oid.as_str()) {
+                                        continue;
+                                    }
+                                    let slot = tab
+                                        .commit_diff_files
+                                        .iter()
+                                        .position(|f| f.display_path == path);
+                                    if let (Some(idx), Some(loaded)) =
+                                        (slot, files.into_iter().next())
+                                    {
+                                        tab.commit_diff_files[idx] = Arc::new(loaded);
+                                        tab.commit_diff_view = VirtualDiffView::new(
+                                            tab.commit_diff_files.clone(),
+                                            tab.selected_commit_file_idx,
+                                            "commit_diff",
+                                        );
+                                    }
+                                }
+                                None => {
+                                    let files: Vec<Arc<DiffFile>> =
+                                        files.into_iter().map(Arc::new).collect();
+                                    tab.selected_commit_file_idx = None;
+                                    tab.commit_diff_oid = Some(commit_oid);
+                                    tab.commit_diff_view =
+                                        VirtualDiffView::new(files.clone(), None, "commit_diff");
+                                    tab.commit_diff_files = files;
+                                }
+                            },
                             Err(e) => {
                                 tab.last_error = Some(e.to_string());
                             }
@@ -421,8 +479,8 @@ impl FastGitTreeApp {
     }
 }
 
-impl eframe::App for FastGitTreeApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl FastGitTreeApp {
+    fn frame_ui(&mut self, ctx: &egui::Context) {
         self.poll_worker_and_watchers();
 
         // Top Bar: Repository Tabs + Actions Toolbar
@@ -483,6 +541,15 @@ impl eframe::App for FastGitTreeApp {
                         self.show_activity_log = !self.show_activity_log;
                     }
 
+                    if !self.ui_times.is_empty() {
+                        let avg = self.ui_times.iter().sum::<f32>() / self.ui_times.len() as f32;
+                        ui.label(
+                            RichText::new(format!("UI {avg:.1} ms"))
+                                .color(self.palette.text_muted)
+                                .small(),
+                        )
+                        .on_hover_text("CPU time of the interface code per frame (last 60 frames)");
+                    }
                     if let Some(tab) = self.tabs.get(self.active_tab) {
                         if tab.is_loading {
                             ui.spinner();
@@ -1193,48 +1260,87 @@ impl FastGitTreeApp {
             ui.separator();
         }
 
-        ui.columns(2, |cols| {
+        let mut load_file: Option<usize> = None;
+        two_columns(ui, 320.0, |cols| {
             // Left: Changed files list in commit
-            cols[0].set_max_width(300.0);
             cols[0].label(
                 RichText::new(format!("Changed Files ({})", tab.commit_diff_files.len()))
                     .small()
                     .strong(),
             );
+            let mut clicked: Option<usize> = None;
             ScrollArea::vertical()
                 .id_salt("commit_files_scroll")
-                .show(&mut cols[0], |ui| {
-                    for (idx, df) in tab.commit_diff_files.iter().enumerate() {
-                        let is_sel = tab.selected_commit_file_idx == Some(idx);
-                        let badge_col = self.palette.change_badge_color(df.kind);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(df.kind.badge())
-                                    .color(badge_col)
-                                    .font(FontId::monospace(11.5))
-                                    .strong(),
-                            );
-                            if ui.selectable_label(is_sel, &df.display_path).clicked() {
-                                tab.selected_commit_file_idx = Some(idx);
-                                tab.commit_diff_view = VirtualDiffView::from_files(
-                                    std::slice::from_ref(df),
-                                    &self.palette,
+                .auto_shrink([false, false])
+                .show_rows(
+                    &mut cols[0],
+                    LIST_ROW_H,
+                    tab.commit_diff_files.len(),
+                    |ui, range| {
+                        for idx in range {
+                            let df = &tab.commit_diff_files[idx];
+                            let is_sel = tab.selected_commit_file_idx == Some(idx);
+                            ui.horizontal(|ui| {
+                                ui.set_height(LIST_ROW_H);
+                                ui.label(
+                                    RichText::new(df.kind.badge())
+                                        .color(self.palette.change_badge_color(df.kind))
+                                        .font(FontId::monospace(11.5))
+                                        .strong(),
                                 );
-                            }
-                        });
-                    }
-                });
+                                let label = if df.omitted {
+                                    RichText::new(&df.display_path).italics()
+                                } else {
+                                    RichText::new(&df.display_path)
+                                };
+                                if ui.selectable_label(is_sel, label).clicked() {
+                                    clicked = Some(idx);
+                                }
+                            });
+                        }
+                    },
+                );
+            if clicked.is_some() && clicked == tab.selected_commit_file_idx {
+                // Second click on the selected file: back to the whole commit.
+                clicked = None;
+                tab.selected_commit_file_idx = None;
+                tab.commit_diff_view =
+                    VirtualDiffView::new(tab.commit_diff_files.clone(), None, "commit_diff");
+            }
+            if let Some(idx) = clicked {
+                tab.selected_commit_file_idx = Some(idx);
+                tab.commit_diff_view =
+                    VirtualDiffView::new(tab.commit_diff_files.clone(), Some(idx), "commit_diff");
+                load_file = Some(idx);
+            }
 
             // Right: Diff preview
-            tab.commit_diff_view.show(&mut cols[1], &self.palette, None);
+            if let Some(DiffAction::LoadFile(idx)) =
+                tab.commit_diff_view.show(&mut cols[1], &self.palette, None)
+            {
+                load_file = Some(idx);
+            }
         });
+
+        // Files left out of a large commit's diff load on demand.
+        let tab = &mut self.tabs[self.active_tab];
+        if let (Some(idx), Some(oid)) = (load_file, tab.commit_diff_oid.clone())
+            && let Some(f) = tab.commit_diff_files.get(idx)
+            && f.omitted
+        {
+            tab.latest_diff_gen = self.worker.request_commit_file_diff(
+                tab.repo_path.clone(),
+                oid,
+                f.display_path.clone(),
+            );
+        }
     }
 
     fn render_working_copy_view(&mut self, ui: &mut egui::Ui) {
         let mut pending_mutation: Option<(&'static str, MutationAction)> = None;
         let mut pending_discard: Option<String> = None;
 
-        ui.columns(2, |cols| {
+        two_columns(ui, 420.0, |cols| {
             // Left column: Staged + Unstaged + Commit Composer
             let left_ui = &mut cols[0];
             let tab = &mut self.tabs[self.active_tab];
@@ -1262,37 +1368,44 @@ impl FastGitTreeApp {
             ScrollArea::vertical()
                 .id_salt("staged_files_scroll")
                 .max_height(list_h)
-                .show(left_ui, |ui| {
-                    for entry in &snap.status.staged {
-                        let is_sel = matches!(
-                            &tab.working_selection,
-                            Some(WorkingSelection::Staged(p)) if p == &entry.path
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.small_button("−").on_hover_text("Unstage file").clicked() {
-                                pending_mutation = Some((
-                                    "Unstage",
-                                    MutationAction::UnstageFile(entry.path.clone()),
-                                ));
-                            }
-                            ui.label(
-                                RichText::new(entry.kind.badge())
-                                    .color(self.palette.change_badge_color(entry.kind))
-                                    .font(FontId::monospace(11.5))
-                                    .strong(),
+                .auto_shrink([false, true])
+                .show_rows(
+                    left_ui,
+                    LIST_ROW_H,
+                    snap.status.staged.len(),
+                    |ui, range| {
+                        for entry in &snap.status.staged[range] {
+                            let is_sel = matches!(
+                                &tab.working_selection,
+                                Some(WorkingSelection::Staged(p)) if p == &entry.path
                             );
-                            if ui.selectable_label(is_sel, &entry.path).clicked() {
-                                tab.working_selection =
-                                    Some(WorkingSelection::Staged(entry.path.clone()));
-                                tab.latest_diff_gen = self.worker.request_working_diff(
-                                    tab.repo_path.clone(),
-                                    entry.path.clone(),
-                                    true,
+                            ui.horizontal(|ui| {
+                                ui.set_height(LIST_ROW_H);
+                                if ui.small_button("−").on_hover_text("Unstage file").clicked() {
+                                    pending_mutation = Some((
+                                        "Unstage",
+                                        MutationAction::UnstageFile(entry.path.clone()),
+                                    ));
+                                }
+                                ui.label(
+                                    RichText::new(entry.kind.badge())
+                                        .color(self.palette.change_badge_color(entry.kind))
+                                        .font(FontId::monospace(11.5))
+                                        .strong(),
                                 );
-                            }
-                        });
-                    }
-                });
+                                if ui.selectable_label(is_sel, &entry.path).clicked() {
+                                    tab.working_selection =
+                                        Some(WorkingSelection::Staged(entry.path.clone()));
+                                    tab.latest_diff_gen = self.worker.request_working_diff(
+                                        tab.repo_path.clone(),
+                                        entry.path.clone(),
+                                        true,
+                                    );
+                                }
+                            });
+                        }
+                    },
+                );
 
             left_ui.separator();
 
@@ -1312,42 +1425,51 @@ impl FastGitTreeApp {
             ScrollArea::vertical()
                 .id_salt("unstaged_files_scroll")
                 .max_height(list_h)
-                .show(left_ui, |ui| {
-                    for entry in &snap.status.unstaged {
-                        let is_sel = matches!(
-                            &tab.working_selection,
-                            Some(WorkingSelection::Unstaged(p)) if p == &entry.path
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.small_button("+").on_hover_text("Stage file").clicked() {
-                                pending_mutation =
-                                    Some(("Stage", MutationAction::StageFile(entry.path.clone())));
-                            }
-                            if ui
-                                .small_button("↺")
-                                .on_hover_text("Discard changes")
-                                .clicked()
-                            {
-                                pending_discard = Some(entry.path.clone());
-                            }
-                            ui.label(
-                                RichText::new(entry.kind.badge())
-                                    .color(self.palette.change_badge_color(entry.kind))
-                                    .font(FontId::monospace(11.5))
-                                    .strong(),
+                .auto_shrink([false, true])
+                .show_rows(
+                    left_ui,
+                    LIST_ROW_H,
+                    snap.status.unstaged.len(),
+                    |ui, range| {
+                        for entry in &snap.status.unstaged[range] {
+                            let is_sel = matches!(
+                                &tab.working_selection,
+                                Some(WorkingSelection::Unstaged(p)) if p == &entry.path
                             );
-                            if ui.selectable_label(is_sel, &entry.path).clicked() {
-                                tab.working_selection =
-                                    Some(WorkingSelection::Unstaged(entry.path.clone()));
-                                tab.latest_diff_gen = self.worker.request_working_diff(
-                                    tab.repo_path.clone(),
-                                    entry.path.clone(),
-                                    false,
+                            ui.horizontal(|ui| {
+                                ui.set_height(LIST_ROW_H);
+                                if ui.small_button("+").on_hover_text("Stage file").clicked() {
+                                    pending_mutation = Some((
+                                        "Stage",
+                                        MutationAction::StageFile(entry.path.clone()),
+                                    ));
+                                }
+                                if ui
+                                    .small_button("↺")
+                                    .on_hover_text("Discard changes")
+                                    .clicked()
+                                {
+                                    pending_discard = Some(entry.path.clone());
+                                }
+                                ui.label(
+                                    RichText::new(entry.kind.badge())
+                                        .color(self.palette.change_badge_color(entry.kind))
+                                        .font(FontId::monospace(11.5))
+                                        .strong(),
                                 );
-                            }
-                        });
-                    }
-                });
+                                if ui.selectable_label(is_sel, &entry.path).clicked() {
+                                    tab.working_selection =
+                                        Some(WorkingSelection::Unstaged(entry.path.clone()));
+                                    tab.latest_diff_gen = self.worker.request_working_diff(
+                                        tab.repo_path.clone(),
+                                        entry.path.clone(),
+                                        false,
+                                    );
+                                }
+                            });
+                        }
+                    },
+                );
 
             left_ui.separator();
 
@@ -1418,6 +1540,7 @@ impl FastGitTreeApp {
                         pending_mutation =
                             Some(("Discard Hunk", MutationAction::DiscardHunk { raw_patch }));
                     }
+                    DiffAction::LoadFile(_) => {}
                 }
             }
         });
@@ -1633,4 +1756,115 @@ fn save_recent_repos(list: &[PathBuf]) {
     }
     let text: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
     let _ = std::fs::write(file, text);
+}
+
+impl eframe::App for FastGitTreeApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let t0 = Instant::now();
+        self.frame_ui(ctx);
+        let ui_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        if self.ui_times.len() >= 60 {
+            self.ui_times.pop_front();
+        }
+        self.ui_times.push_back(ui_ms);
+        let dt_ms = ctx.input(|i| i.unstable_dt) * 1000.0;
+        self.bench_tick(ctx, ui_ms, dt_ms);
+    }
+}
+
+impl FastGitTreeApp {
+    fn bench_tick(&mut self, ctx: &egui::Context, ui_ms: f32, dt_ms: f32) {
+        let Some(bench) = self.bench.as_mut() else {
+            return;
+        };
+        if bench.done {
+            return;
+        }
+        ctx.request_repaint();
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        if !bench.picked {
+            if let (Some(oid), Some(_)) = (bench.commit.clone(), tab.snapshot.as_ref()) {
+                tab.active_view = WorkspaceView::History;
+                tab.selected_commit_oid = Some(oid.clone());
+                tab.latest_diff_gen = self.worker.request_commit_diff(tab.repo_path.clone(), oid);
+                bench.picked = true;
+            } else if bench.commit.is_none() {
+                bench.picked = true;
+            }
+            return;
+        }
+        let rows = tab.commit_diff_view.row_count();
+        let target_ready = bench.commit.is_none() || tab.commit_diff_oid == bench.commit;
+        if rows < 100 || !target_ready {
+            return;
+        }
+        bench.samples.push((ui_ms, dt_ms));
+        let n = bench.samples.len();
+        let span = rows as f32 * 18.0;
+        tab.commit_diff_view.forced_offset = Some((n as f32 * 54.0) % span.max(1.0));
+        if n >= BENCH_FRAMES {
+            bench.done = true;
+            let report = bench_report(&bench.samples, rows, tab.commit_diff_files.len());
+            let _ = std::fs::write(&bench.out, report);
+        }
+    }
+}
+
+fn bench_report(samples: &[(f32, f32)], rows: usize, files: usize) -> String {
+    let stats = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        let avg = v.iter().sum::<f32>() / v.len().max(1) as f32;
+        let p = |q: f32| {
+            v.get(((v.len() as f32 - 1.0) * q) as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        format!(
+            "avg {avg:.2}  p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}",
+            p(0.5),
+            p(0.95),
+            p(0.99),
+            p(1.0)
+        )
+    };
+    let ui: Vec<f32> = samples.iter().map(|s| s.0).collect();
+    let dt: Vec<f32> = samples.iter().skip(1).map(|s| s.1).collect();
+    let janks = dt.iter().filter(|d| **d > 25.0).count();
+    format!(
+        "frames {}\ndiff rows {rows}, files {files}\nui code ms   {}\nframe dt ms  {}\nframes over 25 ms: {janks}\n",
+        samples.len(),
+        stats(ui),
+        stats(dt),
+    )
+}
+
+/// A fixed-width left column and a right column taking the rest (unlike `ui.columns`, which
+/// splits evenly and leaves the diff half the screen).
+fn two_columns<R>(ui: &mut egui::Ui, left_width: f32, add: impl FnOnce(&mut [egui::Ui]) -> R) -> R {
+    let avail = ui.available_rect_before_wrap();
+    let left_w = left_width.min(avail.width() * 0.5);
+    let gap = 8.0;
+    let left = egui::Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
+    let right = egui::Rect::from_min_max(
+        egui::pos2(avail.min.x + left_w + gap, avail.min.y),
+        avail.max,
+    );
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    let mut cols = [left, right].map(|rect| {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+        // Long paths must not paint over the neighbouring column.
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child
+    });
+    let result = add(&mut cols);
+    let x = avail.min.x + left_w + gap * 0.5;
+    ui.painter().vline(
+        x,
+        avail.y_range(),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    ui.allocate_rect(avail, egui::Sense::hover());
+    result
 }

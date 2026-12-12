@@ -119,12 +119,38 @@ pub enum DiffLineKind {
     BinaryOrMeta,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyntaxKind {
+    Keyword,
+    Type,
+    Function,
+    String,
+    Number,
+    Comment,
+    /// Macros, attributes, decorators, preprocessor lines.
+    Macro,
+    /// `$vars`, config keys, markup attributes.
+    Variable,
+}
+
+/// A highlighted byte range of `DiffLine::content`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyntaxSpan {
+    pub start: u32,
+    pub end: u32,
+    pub kind: SyntaxKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub old_lineno: Option<u32>,
     pub new_lineno: Option<u32>,
+    /// Display text: tabs expanded to 4 columns, very long lines clipped.
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<SyntaxSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +173,12 @@ pub struct DiffFile {
     pub kind: FileChangeKind,
     pub is_binary: bool,
     pub truncated: bool,
+    /// Hunks not loaded because the whole diff was over its line budget; load this file alone.
+    #[serde(default)]
+    pub omitted: bool,
+    /// Detected language name, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub additions: usize,
     pub deletions: usize,
     pub hunks: Vec<DiffHunk>,
