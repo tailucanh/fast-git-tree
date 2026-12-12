@@ -36,6 +36,18 @@ pub struct StatusEntry {
     pub staged: bool,
 }
 
+/// What the repository list (New tab) shows for one repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSummary {
+    /// Current branch, or `None` when HEAD is detached or unborn.
+    pub branch: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    /// Files with staged or unstaged changes (untracked files not counted).
+    pub changed: usize,
+    pub untracked: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoStatus {
     pub repo_root: String,

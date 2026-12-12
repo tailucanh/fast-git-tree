@@ -31,7 +31,7 @@ pub enum WorkerRequest {
     LoadWorkingDiff {
         token: CancelToken,
         repo_path: PathBuf,
-        file_path: String,
+        file_paths: Vec<String>,
         staged: bool,
     },
     LoadCommitDiff {
@@ -47,15 +47,25 @@ pub enum WorkerRequest {
 pub enum MutationAction {
     StageFile(String),
     UnstageFile(String),
+    /// Several files at once (a folder of the tree view).
+    StagePaths(Vec<String>),
+    UnstagePaths(Vec<String>),
     StageAll,
     UnstageAll,
     DiscardFile(String),
+    DiscardPaths(Vec<String>),
     ApplyHunk {
         raw_patch: String,
         stage: bool,
     },
     DiscardHunk {
         raw_patch: String,
+    },
+    /// Stage / unstage / discard only some lines of a hunk.
+    ApplyLines {
+        raw_patch: String,
+        lines: Vec<usize>,
+        mode: crate::partial::LineMode,
     },
     Commit {
         message: String,
@@ -113,7 +123,7 @@ pub enum WorkerResponse {
     WorkingDiffLoaded {
         gen_id: u64,
         repo_path: PathBuf,
-        file_path: String,
+        file_paths: Vec<String>,
         staged: bool,
         elapsed_ms: u128,
         result: crate::error::Result<Vec<DiffFile>>,
@@ -217,13 +227,19 @@ impl RepoWorker {
     }
 
     /// Supersedes every older diff request (working or commit) of this repository.
-    pub fn request_working_diff(&self, repo_path: PathBuf, file_path: String, staged: bool) -> u64 {
+    /// Diff of the selected files (one or many) of the staged or unstaged list.
+    pub fn request_working_diff(
+        &self,
+        repo_path: PathBuf,
+        file_paths: Vec<String>,
+        staged: bool,
+    ) -> u64 {
         let token = self.sources_for(&repo_path).diffs.supersede();
         let gen_id = token.id();
         let _ = self.read_tx.send(WorkerRequest::LoadWorkingDiff {
             token,
             repo_path,
-            file_path,
+            file_paths,
             staged,
         });
         gen_id
@@ -310,14 +326,17 @@ fn read_loop(rx: &Receiver<WorkerRequest>, tx: &Sender<WorkerResponse>, on_wake:
             WorkerRequest::LoadWorkingDiff {
                 token,
                 repo_path,
-                file_path,
+                file_paths,
                 staged,
             } => {
                 if token.is_cancelled() {
                     continue;
                 }
-                let result = GitEngine::diff_working_file_cancellable(
-                    &repo_path, &file_path, staged, &token,
+                let result = GitEngine::diff_working_files_cancellable(
+                    &repo_path,
+                    &file_paths,
+                    staged,
+                    &token,
                 );
                 if token.is_cancelled() {
                     continue;
@@ -325,7 +344,7 @@ fn read_loop(rx: &Receiver<WorkerRequest>, tx: &Sender<WorkerResponse>, on_wake:
                 WorkerResponse::WorkingDiffLoaded {
                     gen_id: token.id(),
                     repo_path,
-                    file_path,
+                    file_paths,
                     staged,
                     elapsed_ms: t0.elapsed().as_millis(),
                     result,
@@ -406,6 +425,14 @@ fn execute_mutation(
             GitEngine::unstage_file(repo_path, &p)?;
             format!("Unstaged {p}")
         }
+        MutationAction::StagePaths(files) => {
+            GitEngine::stage_paths(repo_path, &files)?;
+            format!("Staged {} file(s)", files.len())
+        }
+        MutationAction::UnstagePaths(files) => {
+            GitEngine::unstage_paths(repo_path, &files)?;
+            format!("Unstaged {} file(s)", files.len())
+        }
         MutationAction::StageAll => {
             GitEngine::stage_all(repo_path)?;
             "Staged all changes".to_string()
@@ -418,6 +445,10 @@ fn execute_mutation(
             GitEngine::discard_file(repo_path, &p)?;
             format!("Discarded {p}")
         }
+        MutationAction::DiscardPaths(files) => {
+            GitEngine::discard_paths(repo_path, &files)?;
+            format!("Discarded {} file(s)", files.len())
+        }
         MutationAction::ApplyHunk { raw_patch, stage } => {
             GitEngine::apply_hunk_patch(repo_path, &raw_patch, stage)?;
             if stage {
@@ -426,6 +457,20 @@ fn execute_mutation(
                 "Unstaged hunk"
             }
             .to_string()
+        }
+        MutationAction::ApplyLines {
+            raw_patch,
+            lines,
+            mode,
+        } => {
+            GitEngine::apply_lines(repo_path, &raw_patch, &lines, mode)?;
+            let n = lines.len();
+            let verb = match mode {
+                crate::partial::LineMode::Stage => "Staged",
+                crate::partial::LineMode::Unstage => "Unstaged",
+                crate::partial::LineMode::Discard => "Discarded",
+            };
+            format!("{verb} {n} line(s)")
         }
         MutationAction::DiscardHunk { raw_patch } => {
             GitEngine::discard_hunk_patch(repo_path, &raw_patch)?;

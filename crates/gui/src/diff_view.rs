@@ -7,12 +7,16 @@
 //! * rows are painted directly; the only widgets are the buttons on hunk/file header rows.
 //!
 //! Syntax spans come precomputed from the worker thread (`git_core::syntax`).
+//!
+//! Line staging (working copy only): click a +/- line to select it, Shift+click or drag for a
+//! range, Ctrl+click to toggle one line, Esc to clear. The hunk's buttons then act on the
+//! selected lines only. A selection stays inside one hunk.
 
 use crate::theme::AppPalette;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Galley, Pos2, Rect, ScrollArea, Sense, Vec2};
-use git_core::{DiffFile, DiffLine, DiffLineKind, SyntaxKind};
-use std::collections::HashMap;
+use git_core::{DiffFile, DiffLine, DiffLineKind, LineMode, SyntaxKind};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// A button on a header row was clicked.
@@ -22,8 +26,24 @@ pub enum DiffAction {
     Stage(String),
     Unstage(String),
     Discard(String),
+    /// Stage / unstage / discard only `lines` (indices into the hunk's lines) of a hunk.
+    Lines {
+        raw_patch: String,
+        lines: Vec<usize>,
+        mode: LineMode,
+    },
     /// Load the hunks of `files[idx]`, left out by the commit diff's line budget.
     LoadFile(usize),
+}
+
+/// Selected changed lines of one hunk.
+#[derive(Debug, Clone, Default)]
+struct LineSelection {
+    file: u32,
+    hunk: u32,
+    lines: BTreeSet<u32>,
+    /// Row index Shift+click and drag extend from.
+    anchor: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,7 +54,7 @@ enum RowRef {
 }
 
 const ROW_H: f32 = 18.0;
-const CODE_FONT: f32 = 12.0;
+const CODE_FONT: f32 = 13.0;
 /// Galleys kept before the cache is dropped and rebuilt from what is visible.
 const MAX_CACHED_GALLEYS: usize = 6_000;
 
@@ -48,6 +68,7 @@ pub struct VirtualDiffView {
     galley_key: Option<Color32>,
     /// Row under the pointer when the context menu opened.
     menu_row: Option<usize>,
+    selection: Option<LineSelection>,
     /// Benchmark mode: scroll here on the next frame.
     pub forced_offset: Option<f32>,
     id_salt: &'static str,
@@ -58,12 +79,12 @@ impl VirtualDiffView {
         Self::new(Vec::new(), None, id_salt)
     }
 
-    /// A view of `files`, or only of `files[only]`.
-    pub fn new(files: Vec<Arc<DiffFile>>, only: Option<usize>, id_salt: &'static str) -> Self {
+    /// A view of `files`, or only of the files whose indices are in `only`.
+    pub fn new(files: Vec<Arc<DiffFile>>, only: Option<&[usize]>, id_salt: &'static str) -> Self {
         let mut rows = Vec::new();
         let mut max_chars = 0usize;
         for (fi, f) in files.iter().enumerate() {
-            if only.is_some_and(|o| o != fi) {
+            if only.is_some_and(|o| !o.contains(&fi)) {
                 continue;
             }
             let fi = u32::try_from(fi).unwrap_or(u32::MAX);
@@ -85,6 +106,7 @@ impl VirtualDiffView {
             galleys: HashMap::new(),
             galley_key: None,
             menu_row: None,
+            selection: None,
             forced_offset: None,
             id_salt,
         }
@@ -122,6 +144,95 @@ impl VirtualDiffView {
             RowRef::File(fi) | RowRef::Hunk(fi, _) | RowRef::Line(fi, ..) => fi,
         };
         self.file(fi).map(|f| f.display_path.clone())
+    }
+
+    fn is_changed_line(&self, row: usize) -> bool {
+        match self.rows.get(row) {
+            Some(&RowRef::Line(fi, hi, li)) => self
+                .line(fi, hi, li)
+                .is_some_and(|l| matches!(l.kind, DiffLineKind::Addition | DiffLineKind::Deletion)),
+            _ => false,
+        }
+    }
+
+    fn hunk_has_patch(&self, fi: u32, hi: u32) -> bool {
+        self.file(fi)
+            .and_then(|f| f.hunks.get(hi as usize))
+            .is_some_and(|h| !h.raw_patch.is_empty())
+    }
+
+    fn is_selected(&self, row: usize) -> bool {
+        match (self.rows.get(row), &self.selection) {
+            (Some(&RowRef::Line(fi, hi, li)), Some(s)) => {
+                s.file == fi && s.hunk == hi && s.lines.contains(&li)
+            }
+            _ => false,
+        }
+    }
+
+    /// Changed lines between rows `a` and `b` (inclusive) that belong to the hunk of `a`.
+    fn select_range(&mut self, anchor: usize, to: usize) {
+        let Some(&RowRef::Line(fi, hi, _)) = self.rows.get(anchor) else {
+            return;
+        };
+        let (lo, hi_row) = (anchor.min(to), anchor.max(to));
+        let mut lines = BTreeSet::new();
+        for row in lo..=hi_row.min(self.rows.len().saturating_sub(1)) {
+            if let RowRef::Line(f, h, li) = self.rows[row]
+                && f == fi
+                && h == hi
+                && self.is_changed_line(row)
+            {
+                lines.insert(li);
+            }
+        }
+        self.selection = (!lines.is_empty()).then_some(LineSelection {
+            file: fi,
+            hunk: hi,
+            lines,
+            anchor,
+        });
+    }
+
+    /// Applies a click on `row` with the current modifiers.
+    fn click_row(&mut self, row: usize, modifiers: egui::Modifiers) {
+        let Some(&RowRef::Line(fi, hi, li)) = self.rows.get(row) else {
+            self.selection = None;
+            return;
+        };
+        if !self.is_changed_line(row) || !self.hunk_has_patch(fi, hi) {
+            if !modifiers.command && !modifiers.shift {
+                self.selection = None;
+            }
+            return;
+        }
+        let same_hunk = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.file == fi && s.hunk == hi);
+        if modifiers.shift && same_hunk {
+            let anchor = self.selection.as_ref().map_or(row, |s| s.anchor);
+            self.select_range(anchor, row);
+        } else if modifiers.command && same_hunk {
+            if let Some(s) = self.selection.as_mut() {
+                if !s.lines.remove(&li) {
+                    s.lines.insert(li);
+                }
+                s.anchor = row;
+                if s.lines.is_empty() {
+                    self.selection = None;
+                }
+            }
+        } else {
+            self.select_range(row, row);
+        }
+    }
+
+    /// Selected line indices if the selection is in hunk `(fi, hi)`.
+    fn selected_in(&self, fi: u32, hi: u32) -> Option<Vec<usize>> {
+        let s = self.selection.as_ref()?;
+        (s.file == fi && s.hunk == hi && !s.lines.is_empty())
+            .then(|| s.lines.iter().map(|&l| l as usize).collect())
     }
 
     fn row_galley(&mut self, ui: &egui::Ui, row: usize, palette: &AppPalette) -> Arc<Galley> {
@@ -182,6 +293,26 @@ impl VirtualDiffView {
                 if patch.is_empty() {
                     return None;
                 }
+                if let Some(lines) = self.selected_in(fi, hi) {
+                    let n = lines.len();
+                    let lines_action = |mode| DiffAction::Lines {
+                        raw_patch: patch.clone(),
+                        lines: lines.clone(),
+                        mode,
+                    };
+                    return if is_staged {
+                        button(slot(130.0, 1.0), &format!("Unstage {n} Line(s)"))
+                            .then(|| lines_action(LineMode::Unstage))
+                    } else {
+                        let stage = button(slot(120.0, 1.0), &format!("Stage {n} Line(s)"));
+                        let discard = button(slot(120.0, 2.0), &format!("Discard {n} Line(s)"));
+                        if stage {
+                            Some(lines_action(LineMode::Stage))
+                        } else {
+                            discard.then(|| lines_action(LineMode::Discard))
+                        }
+                    };
+                }
                 if is_staged {
                     button(slot(100.0, 1.0), "Unstage Hunk")
                         .then(|| DiffAction::Unstage(patch.clone()))
@@ -225,8 +356,13 @@ impl VirtualDiffView {
         let gutter_chars = 14.0;
         let content_w = (gutter_chars + self.max_chars as f32) * char_w + 24.0;
 
+        let selectable = staged_mode.is_some();
+        if selectable && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.selection = None;
+        }
         let mut area = ScrollArea::both()
             .id_salt(self.id_salt)
+            .drag_to_scroll(false)
             .auto_shrink([false, false]);
         if let Some(offset) = self.forced_offset.take() {
             area = area.vertical_scroll_offset(offset);
@@ -238,7 +374,35 @@ impl VirtualDiffView {
                 let width = ui.available_width().max(content_w);
                 let height = ROW_H * range.len() as f32;
                 let (block, resp) =
-                    ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+                let row_at = |y: f32| {
+                    let k = ((y - block.top()) / ROW_H).floor().max(0.0) as usize;
+                    (range.start + k).min(range.end.saturating_sub(1))
+                };
+                if selectable {
+                    let modifiers = crate::file_tree::click_modifiers(ui);
+                    // A drag selects from the row it was pressed on, not where it is now.
+                    let pressed_at = if resp.drag_started() {
+                        ui.input(|i| i.pointer.press_origin())
+                    } else if resp.clicked() {
+                        resp.interact_pointer_pos()
+                    } else {
+                        None
+                    };
+                    if let Some(pos) = pressed_at {
+                        self.click_row(row_at(pos.y), modifiers);
+                    } else if resp.dragged()
+                        && let Some(pos) = resp.interact_pointer_pos()
+                        && let Some(anchor) = self.selection.as_ref().map(|s| s.anchor)
+                    {
+                        self.select_range(anchor, row_at(pos.y));
+                        // Keep extending past the edge of the viewport.
+                        let clip = ui.clip_rect();
+                        if pos.y < clip.top() + ROW_H || pos.y > clip.bottom() - ROW_H {
+                            ui.scroll_to_rect(Rect::from_center_size(pos, Vec2::splat(1.0)), None);
+                        }
+                    }
+                }
                 let visible_right = ui.clip_rect().right().min(block.right());
                 let painter = ui.painter().clone();
 
@@ -258,6 +422,14 @@ impl VirtualDiffView {
                     if let Some(bg) = bg {
                         painter.rect_filled(rect, 0.0, bg);
                     }
+                    if self.is_selected(row) {
+                        painter.rect_filled(rect, 0.0, palette.diff_selected_bg);
+                        painter.rect_filled(
+                            Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)),
+                            0.0,
+                            palette.accent,
+                        );
+                    }
                     let galley = self.row_galley(ui, row, palette);
                     let text_pos =
                         Pos2::new(rect.left() + 4.0, top + (ROW_H - galley.size().y) * 0.5);
@@ -271,10 +443,37 @@ impl VirtualDiffView {
                 if resp.secondary_clicked()
                     && let Some(pos) = resp.interact_pointer_pos()
                 {
-                    let k = ((pos.y - block.top()) / ROW_H).floor().max(0.0) as usize;
-                    self.menu_row = Some(range.start + k);
+                    self.menu_row = Some(row_at(pos.y));
                 }
                 resp.context_menu(|ui| {
+                    if let Some(s) = self.selection.as_ref()
+                        && let Some(staged) = staged_mode
+                        && let Some(patch) = self
+                            .file(s.file)
+                            .and_then(|f| f.hunks.get(s.hunk as usize))
+                            .map(|h| h.raw_patch.clone())
+                    {
+                        let lines: Vec<usize> = s.lines.iter().map(|&l| l as usize).collect();
+                        let modes: &[(&str, LineMode)] = if staged {
+                            &[("Unstage selected lines", LineMode::Unstage)]
+                        } else {
+                            &[
+                                ("Stage selected lines", LineMode::Stage),
+                                ("Discard selected lines", LineMode::Discard),
+                            ]
+                        };
+                        for &(label, mode) in modes {
+                            if ui.button(label).clicked() {
+                                action = Some(DiffAction::Lines {
+                                    raw_patch: patch.clone(),
+                                    lines: lines.clone(),
+                                    mode,
+                                });
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                    }
                     let row = self.menu_row;
                     if let Some(text) = row.and_then(|r| self.row_text(r))
                         && ui.button("Copy line").clicked()

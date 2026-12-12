@@ -186,12 +186,17 @@ pub fn parse_git2_diff(
                         if !raw_content.ends_with('\n') {
                             hunk_patch_body.push('\n');
                         }
-                    } else if origin == '\\' {
+                    } else if matches!(origin, '=' | '>' | '<') {
+                        // libgit2's end-of-file markers (context/add/del without newline).
                         hunk_patch_body.push_str("\\ No newline at end of file\n");
                     }
                 }
 
-                let (mut content, clipped) = display_text(&raw_content);
+                let (mut content, clipped) = if matches!(origin, '=' | '>' | '<') {
+                    ("\\ No newline at end of file".to_string(), None)
+                } else {
+                    display_text(&raw_content)
+                };
                 let mut spans = Vec::new();
                 if let Some(spec) = spec {
                     match kind {
@@ -229,7 +234,12 @@ pub fn parse_git2_diff(
                 new_start: hunk_hdr.new_start(),
                 new_lines: hunk_hdr.new_lines(),
                 lines,
-                raw_patch: hunk_patch_body,
+                // A hunk cut short by the line cap has no valid patch: nothing to stage.
+                raw_patch: if file_entry.truncated {
+                    String::new()
+                } else {
+                    hunk_patch_body
+                },
             });
 
             if file_entry.truncated {

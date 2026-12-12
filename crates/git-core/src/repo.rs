@@ -3,15 +3,16 @@ use crate::diff::{ParseOptions, parse_git2_diff};
 use crate::error::{GitCoreError, Result};
 use crate::graph::compute_graph_layout;
 use crate::models::{
-    CommitEntry, DiffFile, FileChangeKind, RefKind, RefLabel, RepoSnapshot, RepoStatus, StashEntry,
-    StatusEntry,
+    CommitEntry, DiffFile, FileChangeKind, RefKind, RefLabel, RepoSnapshot, RepoStatus,
+    RepoSummary, StashEntry, StatusEntry,
 };
+use crate::partial::{LineMode, select_lines};
 use git2::build::CheckoutBuilder;
 use git2::{
     ApplyLocation, BranchType, DiffOptions, Oid, Repository, RepositoryState, ResetType, Sort,
     Status, StatusOptions,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,6 +34,38 @@ pub const COMMIT_LINE_BUDGET: usize = 30_000;
 pub struct GitEngine;
 
 impl GitEngine {
+    /// Branch, ahead/behind and change counts for the repository list.
+    pub fn repo_summary(path: &Path) -> Result<RepoSummary> {
+        let repo = Self::open_repo(path)?;
+        let status = Self::read_status(&repo)?;
+        let mut changed: BTreeSet<&str> = BTreeSet::new();
+        let mut untracked = 0;
+        for e in status.staged.iter().chain(&status.unstaged) {
+            if e.kind == FileChangeKind::Untracked {
+                untracked += 1;
+            } else {
+                changed.insert(&e.path);
+            }
+        }
+        Ok(RepoSummary {
+            branch: if status.is_detached {
+                None
+            } else {
+                status.head_branch.clone()
+            },
+            ahead: status.ahead,
+            behind: status.behind,
+            changed: changed.len(),
+            untracked,
+        })
+    }
+
+    /// Root of the git work tree that contains `path` (for "Add repository"), if any.
+    pub fn work_tree_root(path: &Path) -> Option<std::path::PathBuf> {
+        let repo = Repository::discover(path).ok()?;
+        repo.workdir().map(Path::to_path_buf)
+    }
+
     pub fn open_repo(path: &Path) -> Result<Repository> {
         Repository::discover(path).map_err(|e| {
             if e.code() == git2::ErrorCode::NotFound {
@@ -446,12 +479,26 @@ impl GitEngine {
         staged: bool,
         cancel: &CancelToken,
     ) -> Result<Vec<DiffFile>> {
+        Self::diff_working_files_cancellable(path, &[file_path], staged, cancel)
+    }
+
+    /// Staged (index vs HEAD) or unstaged (workdir vs index) diff of `files`.
+    ///
+    /// With more than one file the hunks are loaded up to `COMMIT_LINE_BUDGET` lines, like a
+    /// commit diff; files past it come back with `omitted = true`.
+    pub fn diff_working_files_cancellable<S: AsRef<str>>(
+        path: &Path,
+        files: &[S],
+        staged: bool,
+        cancel: &CancelToken,
+    ) -> Result<Vec<DiffFile>> {
         let repo = Self::open_repo(path)?;
         let mut opts = DiffOptions::new();
-        // Exact path: a file named `a[1].txt` or `*.md` must not be read as a glob.
-        opts.pathspec(file_path)
-            .disable_pathspec_match(true)
-            .context_lines(3);
+        // Exact paths: a file named `a[1].txt` or `*.md` must not be read as a glob.
+        for file in files {
+            opts.pathspec(file.as_ref());
+        }
+        opts.disable_pathspec_match(true).context_lines(3);
 
         let diff = if staged {
             let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
@@ -464,7 +511,7 @@ impl GitEngine {
         };
 
         let parse = ParseOptions {
-            line_budget: None,
+            line_budget: (files.len() > 1).then_some(COMMIT_LINE_BUDGET),
             with_patches: true,
         };
         parse_git2_diff(&diff, parse, cancel)
@@ -510,29 +557,43 @@ impl GitEngine {
     }
 
     pub fn stage_file(path: &Path, file_path: &str) -> Result<()> {
+        Self::stage_paths(path, &[file_path])
+    }
+
+    /// Stages several files (e.g. every change under a folder) with one index write.
+    pub fn stage_paths<S: AsRef<str>>(path: &Path, files: &[S]) -> Result<()> {
         let repo = Self::open_repo(path)?;
         let mut index = repo.index()?;
-        let full_fs_path = repo.workdir().unwrap_or(path).join(file_path);
-        if full_fs_path.exists() {
-            index.add_path(Path::new(file_path))?;
-        } else {
-            index.remove_path(Path::new(file_path))?;
+        let workdir = repo.workdir().unwrap_or(path).to_path_buf();
+        for file in files {
+            let file = Path::new(file.as_ref());
+            if workdir.join(file).exists() {
+                index.add_path(file)?;
+            } else {
+                index.remove_path(file)?;
+            }
         }
         index.write()?;
         Ok(())
     }
 
     pub fn unstage_file(path: &Path, file_path: &str) -> Result<()> {
+        Self::unstage_paths(path, &[file_path])
+    }
+
+    pub fn unstage_paths<S: AsRef<str>>(path: &Path, files: &[S]) -> Result<()> {
         let repo = Self::open_repo(path)?;
         if let Ok(head) = repo.head()
             && let Ok(target) = head.peel(git2::ObjectType::Commit)
         {
-            repo.reset_default(Some(&target), [file_path])?;
+            repo.reset_default(Some(&target), files.iter().map(AsRef::as_ref))?;
             return Ok(());
         }
         // Unborn HEAD: remove from index directly
         let mut index = repo.index()?;
-        index.remove_path(Path::new(file_path))?;
+        for file in files {
+            index.remove_path(Path::new(file.as_ref()))?;
+        }
         index.write()?;
         Ok(())
     }
@@ -579,6 +640,13 @@ impl GitEngine {
         Ok(())
     }
 
+    pub fn discard_paths<S: AsRef<str>>(path: &Path, files: &[S]) -> Result<()> {
+        for file in files {
+            Self::discard_file(path, file.as_ref())?;
+        }
+        Ok(())
+    }
+
     pub fn apply_hunk_patch(path: &Path, raw_patch: &str, stage: bool) -> Result<()> {
         let repo = Self::open_repo(path)?;
         let patch_text = if stage {
@@ -588,6 +656,35 @@ impl GitEngine {
         };
         let diff = git2::Diff::from_buffer(patch_text.as_bytes())?;
         repo.apply(&diff, ApplyLocation::Index, None)?;
+        Ok(())
+    }
+
+    /// Stages, unstages or discards only `lines` (indices into the hunk's `DiffHunk::lines`)
+    /// of the one-hunk patch `raw_patch` (from a working-tree diff).
+    pub fn apply_lines(
+        path: &Path,
+        raw_patch: &str,
+        lines: &[usize],
+        mode: LineMode,
+    ) -> Result<()> {
+        let selected: BTreeSet<usize> = lines.iter().copied().collect();
+        let repo = Self::open_repo(path)?;
+        let (patch, location) = match mode {
+            LineMode::Stage => (
+                select_lines(raw_patch, &selected, false)?,
+                ApplyLocation::Index,
+            ),
+            LineMode::Unstage => (
+                invert_unified_patch(&select_lines(raw_patch, &selected, true)?)?,
+                ApplyLocation::Index,
+            ),
+            LineMode::Discard => (
+                invert_unified_patch(&select_lines(raw_patch, &selected, true)?)?,
+                ApplyLocation::WorkDir,
+            ),
+        };
+        let diff = git2::Diff::from_buffer(patch.as_bytes())?;
+        repo.apply(&diff, location, None)?;
         Ok(())
     }
 
@@ -983,6 +1080,7 @@ fn invert_hunk_header(line: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::DiffLineKind;
     use tempfile::TempDir;
 
     fn init_test_repo() -> TempDir {
@@ -1146,6 +1244,221 @@ mod tests {
         assert_eq!(only.len(), 1);
         assert!(!only[0].omitted);
         assert_eq!(only[0].additions, 12_000);
+    }
+
+    fn index_text(dir: &TempDir, path: &str) -> Option<String> {
+        let repo = GitEngine::open_repo(dir.path()).unwrap();
+        let index = repo.index().unwrap();
+        let entry = index.get_path(Path::new(path), 0)?;
+        let blob = repo.find_blob(entry.id).unwrap();
+        Some(String::from_utf8_lossy(blob.content()).into_owned())
+    }
+
+    fn wd_text(dir: &TempDir, path: &str) -> String {
+        std::fs::read_to_string(dir.path().join(path)).unwrap()
+    }
+
+    /// Index of the first line in the file's only hunk whose text and kind match.
+    fn line_idx(dir: &TempDir, path: &str, staged: bool, marker: char, text: &str) -> usize {
+        let diffs = GitEngine::diff_working_file(dir.path(), path, staged).unwrap();
+        let kind = match marker {
+            '+' => DiffLineKind::Addition,
+            '-' => DiffLineKind::Deletion,
+            _ => DiffLineKind::Context,
+        };
+        diffs[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.kind == kind && l.content == text)
+            .unwrap_or_else(|| panic!("no {marker}{text}"))
+    }
+
+    fn hunk_patch(dir: &TempDir, path: &str, staged: bool) -> String {
+        let diffs = GitEngine::diff_working_file(dir.path(), path, staged).unwrap();
+        assert_eq!(diffs[0].hunks.len(), 1, "one hunk expected");
+        diffs[0].hunks[0].raw_patch.clone()
+    }
+
+    fn commit_file(dir: &TempDir, path: &str, text: &str) {
+        std::fs::write(dir.path().join(path), text).unwrap();
+        GitEngine::stage_file(dir.path(), path).unwrap();
+        GitEngine::commit(dir.path(), &format!("add {path}"), false).unwrap();
+    }
+
+    const BASE: &str = "l1\nl2\nl3\nl4\nl5\nl6\n";
+    const EDITED: &str = "l1\nl2\nL3\nL4\nnew\nl5\nl6\n";
+
+    #[test]
+    fn stage_one_replacement_out_of_a_block() {
+        let dir = init_test_repo();
+        commit_file(&dir, "f.txt", BASE);
+        std::fs::write(dir.path().join("f.txt"), EDITED).unwrap();
+        let sel = [
+            line_idx(&dir, "f.txt", false, '-', "l3"),
+            line_idx(&dir, "f.txt", false, '+', "L3"),
+        ];
+        let patch = hunk_patch(&dir, "f.txt", false);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Stage).unwrap();
+        assert_eq!(
+            index_text(&dir, "f.txt").unwrap(),
+            "l1\nl2\nL3\nl4\nl5\nl6\n"
+        );
+        assert_eq!(wd_text(&dir, "f.txt"), EDITED, "working tree untouched");
+    }
+
+    #[test]
+    fn stage_only_an_added_line() {
+        let dir = init_test_repo();
+        commit_file(&dir, "f.txt", BASE);
+        std::fs::write(dir.path().join("f.txt"), EDITED).unwrap();
+        let sel = [line_idx(&dir, "f.txt", false, '+', "new")];
+        let patch = hunk_patch(&dir, "f.txt", false);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Stage).unwrap();
+        assert_eq!(
+            index_text(&dir, "f.txt").unwrap(),
+            "l1\nl2\nl3\nl4\nnew\nl5\nl6\n"
+        );
+    }
+
+    #[test]
+    fn unstage_some_staged_lines() {
+        let dir = init_test_repo();
+        commit_file(&dir, "f.txt", BASE);
+        std::fs::write(dir.path().join("f.txt"), EDITED).unwrap();
+        GitEngine::stage_file(dir.path(), "f.txt").unwrap();
+        let sel = [line_idx(&dir, "f.txt", true, '+', "new")];
+        let patch = hunk_patch(&dir, "f.txt", true);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Unstage).unwrap();
+        assert_eq!(
+            index_text(&dir, "f.txt").unwrap(),
+            "l1\nl2\nL3\nL4\nl5\nl6\n"
+        );
+        // And put back one removed line: l4 returns, L4 stays.
+        let sel = [line_idx(&dir, "f.txt", true, '-', "l4")];
+        let patch = hunk_patch(&dir, "f.txt", true);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Unstage).unwrap();
+        let idx = index_text(&dir, "f.txt").unwrap();
+        assert!(
+            idx.contains("l4\n") && idx.contains("L4\n") && !idx.contains("l3\n"),
+            "{idx}"
+        );
+    }
+
+    #[test]
+    fn discard_some_lines_in_the_working_tree() {
+        let dir = init_test_repo();
+        commit_file(&dir, "f.txt", BASE);
+        std::fs::write(dir.path().join("f.txt"), EDITED).unwrap();
+        let sel = [
+            line_idx(&dir, "f.txt", false, '-', "l4"),
+            line_idx(&dir, "f.txt", false, '+', "L4"),
+        ];
+        let patch = hunk_patch(&dir, "f.txt", false);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Discard).unwrap();
+        assert_eq!(wd_text(&dir, "f.txt"), "l1\nl2\nL3\nl4\nnew\nl5\nl6\n");
+        assert_eq!(index_text(&dir, "f.txt").unwrap(), BASE, "index untouched");
+    }
+
+    #[test]
+    fn partial_new_and_deleted_files() {
+        let dir = init_test_repo();
+        std::fs::write(dir.path().join("n.txt"), "a\nb\nc\n").unwrap();
+        let sel = [
+            line_idx(&dir, "n.txt", false, '+', "a"),
+            line_idx(&dir, "n.txt", false, '+', "c"),
+        ];
+        let patch = hunk_patch(&dir, "n.txt", false);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Stage).unwrap();
+        assert_eq!(index_text(&dir, "n.txt").unwrap(), "a\nc\n");
+
+        commit_file(&dir, "d.txt", "x\ny\nz\n");
+        std::fs::remove_file(dir.path().join("d.txt")).unwrap();
+        let sel = [line_idx(&dir, "d.txt", false, '-', "y")];
+        let patch = hunk_patch(&dir, "d.txt", false);
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Stage).unwrap();
+        assert_eq!(index_text(&dir, "d.txt").unwrap(), "x\nz\n");
+    }
+
+    #[test]
+    fn files_without_final_newline_keep_it_that_way() {
+        let dir = init_test_repo();
+        commit_file(&dir, "e.txt", "a\nb");
+        std::fs::write(dir.path().join("e.txt"), "a\nc").unwrap();
+        let patch = hunk_patch(&dir, "e.txt", false);
+        assert!(patch.contains("\\ No newline at end of file"), "{patch}");
+        GitEngine::apply_hunk_patch(dir.path(), &patch, true).unwrap();
+        assert_eq!(index_text(&dir, "e.txt").unwrap(), "a\nc");
+        GitEngine::unstage_file(dir.path(), "e.txt").unwrap();
+        let sel = [
+            line_idx(&dir, "e.txt", false, '-', "b"),
+            line_idx(&dir, "e.txt", false, '+', "c"),
+        ];
+        GitEngine::apply_lines(dir.path(), &patch, &sel, LineMode::Stage).unwrap();
+        assert_eq!(index_text(&dir, "e.txt").unwrap(), "a\nc");
+    }
+
+    #[test]
+    fn stage_and_unstage_several_paths_at_once() {
+        let dir = init_test_repo();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        commit_file(&dir, "docs/a.md", "a\n");
+        std::fs::write(dir.path().join("docs/a.md"), "a2\n").unwrap();
+        std::fs::write(dir.path().join("docs/b.md"), "b\n").unwrap();
+        std::fs::write(dir.path().join("other.txt"), "o\n").unwrap();
+        GitEngine::stage_paths(dir.path(), &["docs/a.md", "docs/b.md"]).unwrap();
+        let repo = GitEngine::open_repo(dir.path()).unwrap();
+        let st = GitEngine::read_status(&repo).unwrap();
+        let staged: Vec<&str> = st.staged.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(staged, ["docs/a.md", "docs/b.md"]);
+        GitEngine::unstage_paths(dir.path(), &["docs/a.md", "docs/b.md"]).unwrap();
+        assert!(GitEngine::read_status(&repo).unwrap().staged.is_empty());
+    }
+
+    #[test]
+    fn diff_and_discard_of_several_selected_files() {
+        let dir = init_test_repo();
+        commit_file(&dir, "a.txt", "a\n");
+        commit_file(&dir, "b.txt", "b\n");
+        commit_file(&dir, "c.txt", "c\n");
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.path().join(f), "changed\n").unwrap();
+        }
+        let diffs = GitEngine::diff_working_files_cancellable(
+            dir.path(),
+            &["a.txt", "c.txt"],
+            false,
+            &CancelToken::never(),
+        )
+        .unwrap();
+        let paths: Vec<&str> = diffs.iter().map(|d| d.display_path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "c.txt"]);
+        assert!(diffs.iter().all(|d| !d.omitted && !d.hunks.is_empty()));
+
+        GitEngine::discard_paths(dir.path(), &["a.txt", "c.txt"]).unwrap();
+        assert_eq!(wd_text(&dir, "a.txt"), "a\n");
+        assert_eq!(wd_text(&dir, "b.txt"), "changed\n");
+        assert_eq!(wd_text(&dir, "c.txt"), "c\n");
+    }
+
+    #[test]
+    fn summary_counts_changed_and_untracked_files() {
+        let dir = init_test_repo();
+        commit_file(&dir, "a.txt", "a\n");
+        commit_file(&dir, "b.txt", "b\n");
+        std::fs::write(dir.path().join("a.txt"), "a2\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "b2\n").unwrap();
+        GitEngine::stage_file(dir.path(), "b.txt").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "b3\n").unwrap(); // staged and unstaged
+        std::fs::write(dir.path().join("new.txt"), "n\n").unwrap();
+        let s = GitEngine::repo_summary(dir.path()).unwrap();
+        assert_eq!((s.changed, s.untracked), (2, 1));
+        assert!(s.branch.is_some());
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        let root = GitEngine::work_tree_root(&dir.path().join("sub")).unwrap();
+        assert_eq!(
+            root.canonicalize().unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
     }
 
     #[test]

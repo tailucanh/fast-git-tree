@@ -2,7 +2,11 @@
 
 mod app;
 mod diff_view;
+mod file_tree;
+mod fonts;
 mod graph_painter;
+mod home;
+mod layout;
 mod theme;
 
 use app::FastGitTreeApp;
