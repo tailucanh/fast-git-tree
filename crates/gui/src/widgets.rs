@@ -3,7 +3,7 @@
 use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::theme::AppPalette;
-use egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Galley, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::sync::Arc;
 
 /// One line of text cut with "…" at `max_width`.
@@ -28,6 +28,32 @@ pub fn text_at(
     let pos = Pos2::new(left_center.x, left_center.y - size.y * 0.5);
     painter.galley(pos, g, color);
     left_center.x + size.x
+}
+
+/// The last two clicks: where they were.
+const CLICKS: &str = "last_clicks";
+
+/// Remembers where the user clicks; runs once per frame, before the views.
+pub fn note_clicks(ctx: &egui::Context) {
+    let click = ctx.input(|i| {
+        let clicked = i.pointer.button_clicked(egui::PointerButton::Primary);
+        i.pointer.interact_pos().filter(|_| clicked)
+    });
+    if let Some(pos) = click {
+        ctx.data_mut(|d| {
+            let last: &mut [Pos2; 2] = d.get_temp_mut_or(Id::new(CLICKS), [Pos2::ZERO; 2]);
+            *last = [last[1], pos];
+        });
+    }
+}
+
+/// `Response::double_clicked`, for two clicks on the same spot only: egui counts quick clicks
+/// on two rows as one double click on the second.
+pub fn double_clicked(resp: &egui::Response) -> bool {
+    resp.double_clicked() && {
+        let last: Option<[Pos2; 2]> = resp.ctx.data(|d| d.get_temp(Id::new(CLICKS)));
+        last.is_some_and(|[a, b]| a.distance(b) < 6.0)
+    }
 }
 
 /// A fixed-size push button, painted in place (used on virtualized rows).

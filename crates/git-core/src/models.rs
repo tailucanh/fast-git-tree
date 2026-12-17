@@ -107,7 +107,7 @@ pub struct GraphRow {
     pub edges_down: Vec<GraphEdge>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitEntry {
     pub oid: String,
     pub short_oid: String,

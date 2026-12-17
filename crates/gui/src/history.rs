@@ -557,7 +557,8 @@ fn files(
             let found = idx.iter().filter_map(|&i| shown.get(i));
             let paths = found.map(|f| f.display_path.clone()).collect();
             let state = &snap.status.repo_state;
-            cx.cmds.extend(working::file_command(cmd, paths, state));
+            let cmd = working::file_command(cmd, paths, state, pane.oid());
+            cx.cmds.extend(cmd);
         }
         _ => {}
     }

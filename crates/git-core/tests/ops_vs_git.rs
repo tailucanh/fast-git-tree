@@ -2,8 +2,12 @@
 //! result with `git` itself.
 
 use git_core::ops::{self, MergeOptions, PushBranch, ResetMode, StashOptions, TagOptions};
-use git_core::{CancelToken, FileChangeKind, GitEngine, LogQuery, LogScope, SearchKind};
+use git_core::{
+    CancelToken, FileChangeKind, GitEngine, LogQuery, LogScope, OutputSink, RebaseAction,
+    RebaseStep, SearchKind,
+};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -156,7 +160,7 @@ fn merge_options_and_conflict_resolution() {
     );
     let text = std::fs::read_to_string(work.join("a.txt")).expect("read");
     assert_eq!(text, "one\nMINE\nthree\n");
-    GitEngine::commit_cli(&work, &prepared, &[], &CancelToken::never()).expect("commit");
+    GitEngine::commit_cli(&work, &prepared, &[], &CancelToken::never(), None).expect("commit");
     assert_eq!(
         git(&work, &["rev-parse", "HEAD^2"]),
         git(&work, &["rev-parse", "theirs"]),
@@ -249,10 +253,11 @@ fn commit_runs_hooks_and_flags() {
     std::fs::write(work.join("a.txt"), "changed\n").expect("write");
     git(&work, &["add", "a.txt"]);
     let never = CancelToken::never();
-    let err = GitEngine::commit_cli(&work, "msg", &[], &never).expect_err("hook refuses");
+    let err = GitEngine::commit_cli(&work, "msg", &[], &never, None).expect_err("hook refuses");
     assert!(err.to_string().contains("refused"), "{err}");
     let message = "tiêu đề\n\n# not a comment";
-    GitEngine::commit_cli(&work, message, &["--no-verify", "--signoff"], &never).expect("commit");
+    GitEngine::commit_cli(&work, message, &["--no-verify", "--signoff"], &never, None)
+        .expect("commit");
     let body = git(&work, &["log", "-1", "--format=%B"]);
     // git puts the trailer above a last paragraph of "#" lines, but keeps every line.
     assert!(body.starts_with("tiêu đề\n"), "{body}");
@@ -398,4 +403,197 @@ fn discard_refuses_a_conflicted_file() {
     let read = |name: &str| std::fs::read_to_string(work.join(name)).expect("read");
     assert_eq!(read("a.txt"), "half resolved by hand\n");
     assert_eq!(read("b.txt"), "edited\n", "nothing is discarded on refusal");
+}
+
+#[test]
+fn blame_names_the_commit_of_each_line() {
+    let (_tmp, work) = fixture();
+    let base = head(&work);
+    git(&work, &["mv", "a.txt", "tiếng Việt.rs"]);
+    git(&work, &["commit", "-q", "-m", "rename"]);
+    commit_file(&work, "tiếng Việt.rs", "one\nfn x() {}\nthree\n\n", "edit");
+    let edit = head(&work);
+    let file = "tiếng Việt.rs";
+    std::fs::write(work.join(file), "zero\none\nfn x() {}\nthree\n\n").expect("write");
+
+    let never = CancelToken::never();
+    let b = GitEngine::blame(&work, file, None, &never).expect("blame");
+    let of = |i: usize| &b.commits[b.lines[i].commit];
+    assert_eq!(b.lines.len(), 5, "the empty last line counts");
+    assert!(!of(0).is_committed());
+    assert_eq!(
+        (of(1).oid.as_str(), of(1).summary.as_str()),
+        (base.as_str(), "base")
+    );
+    assert_eq!(
+        (of(2).oid.as_str(), of(2).author.as_str()),
+        (edit.as_str(), "Tester")
+    );
+    assert!(!b.lines[2].spans.is_empty(), "highlighted");
+    assert_eq!(of(1).previous, None);
+
+    // Back in time: the file before that commit, under the name it had.
+    let (oid, name) = of(2).previous.clone().expect("has a parent");
+    let older = GitEngine::blame(&work, &name, Some(&oid), &never).expect("older");
+    assert_eq!(older.lines.len(), 3);
+    assert_eq!(older.commits.len(), 1);
+
+    std::fs::write(work.join("bin"), [0u8, 1, 2, 10]).expect("write");
+    git(&work, &["add", "bin"]);
+    git(&work, &["commit", "-q", "-m", "bin"]);
+    assert!(GitEngine::blame(&work, "bin", None, &never).is_err());
+}
+
+fn step(oid: &str, action: RebaseAction, message: Option<&str>) -> RebaseStep {
+    RebaseStep {
+        oid: oid.to_string(),
+        action,
+        message: message.map(str::to_string),
+    }
+}
+
+/// `(base, commits)`: five commits on their own files in a folder git must be quoted for.
+fn rebase_fixture() -> (TempDir, PathBuf, String, Vec<String>) {
+    let tmp = TempDir::new().expect("tmp");
+    let work = tmp.path().join("it's a repo");
+    std::fs::create_dir_all(&work).expect("mkdir");
+    git(&work, &["init", "-q", "-b", "main"]);
+    configure(&work);
+    commit_file(&work, "a.txt", "a\n", "base");
+    let base = head(&work);
+    for n in 1..=5 {
+        commit_file(&work, &format!("f{n}.txt"), "x\n", &format!("c{n}"));
+    }
+    let found = GitEngine::rebase_candidates(&work, &base).expect("candidates");
+    let oids = found.into_iter().map(|c| c.oid).collect();
+    (tmp, work, base, oids)
+}
+
+#[test]
+fn interactive_rebase_follows_the_plan() {
+    let (_tmp, work, base, c) = rebase_fixture();
+    let tip = head(&work);
+    let never = CancelToken::never();
+    let steps = [
+        step(&c[1], RebaseAction::Pick, Some("#12 second\n\nwith a body")),
+        step(&c[3], RebaseAction::Squash, None),
+        step(&c[2], RebaseAction::Drop, None),
+        step(&c[4], RebaseAction::Squash, Some("")),
+        step(&c[0], RebaseAction::Pick, None),
+    ];
+    GitEngine::interactive_rebase(&work, &base, &tip, &steps, &never, None).expect("rebase");
+    let range = format!("{base}..");
+    assert_eq!(
+        git(&work, &["log", "--format=%s", &range]),
+        "c1\n#12 second"
+    );
+    assert_eq!(
+        git(&work, &["log", "-1", "--skip=1", "--format=%B"]),
+        "#12 second\n\nwith a body\n\nc4"
+    );
+    assert_eq!(
+        git(&work, &["ls-files"]),
+        "a.txt\nf1.txt\nf2.txt\nf4.txt\nf5.txt"
+    );
+    assert_eq!(git(&work, &["branch", "--show-current"]), "main");
+    assert!(git(&work, &["status", "--porcelain"]).is_empty());
+
+    // The plan is for a branch that is not there any more.
+    let again = GitEngine::interactive_rebase(&work, &base, &tip, &steps, &never, None);
+    assert!(again.is_err());
+}
+
+#[test]
+fn interactive_rebase_can_stop_and_go_on() {
+    let (_tmp, work, base, c) = rebase_fixture();
+    let never = CancelToken::never();
+    let steps = [
+        step(&c[0], RebaseAction::Edit, Some("stopped here")),
+        step(&c[1], RebaseAction::Pick, None),
+        step(&c[2], RebaseAction::Drop, None),
+        step(&c[3], RebaseAction::Drop, None),
+        step(&c[4], RebaseAction::Drop, None),
+    ];
+    let tip = head(&work);
+    GitEngine::interactive_rebase(&work, &base, &tip, &steps, &never, None).expect("rebase");
+    let status = GitEngine::read_status(&GitEngine::open_repo(&work).expect("open"));
+    assert_eq!(status.expect("status").repo_state, "rebase");
+    assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "stopped here");
+    let go = ops::continue_or_abort("rebase", false).expect("command");
+    run(&work, &go).expect("continue");
+    let range = format!("{base}..");
+    assert_eq!(
+        git(&work, &["log", "--format=%s", &range]),
+        "c2\nstopped here"
+    );
+}
+
+#[test]
+fn interactive_rebase_refuses_what_it_cannot_do() {
+    let (_tmp, work, base, c) = rebase_fixture();
+    let never = CancelToken::never();
+    let tip = head(&work);
+    let squash_first = [step(&c[0], RebaseAction::Squash, None)];
+    let r = GitEngine::interactive_rebase(&work, &base, &tip, &squash_first, &never, None);
+    assert!(r.is_err());
+    let no_message = [step(&c[0], RebaseAction::Pick, Some(" \n"))];
+    let r = GitEngine::interactive_rebase(&work, &base, &tip, &no_message, &never, None);
+    assert!(r.is_err());
+    assert_eq!(head(&work), tip);
+    assert!(
+        GitEngine::rebase_candidates(&work, &tip).is_err(),
+        "nothing after HEAD"
+    );
+
+    git(&work, &["checkout", "-q", "-b", "side", &base]);
+    commit_file(&work, "s.txt", "s\n", "side");
+    let side = head(&work);
+    git(&work, &["checkout", "-q", "main"]);
+    assert!(
+        GitEngine::rebase_candidates(&work, &side).is_err(),
+        "other branch"
+    );
+    git(&work, &["merge", "-q", "--no-edit", "side"]);
+    let merge = head(&work);
+    assert!(GitEngine::rebase_candidates(&work, &base).is_err(), "merge");
+    commit_file(&work, "z.txt", "z\n", "after the merge");
+    let after = GitEngine::rebase_candidates(&work, &merge).expect("after the merge");
+    assert_eq!(after.len(), 1);
+}
+
+#[test]
+fn output_is_handed_out_while_git_runs() {
+    let (_tmp, work) = fixture();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    let sink: OutputSink = Arc::new(move |l: &str| seen.lock().expect("lock").push(l.to_string()));
+    let never = CancelToken::never();
+    let script = r"alias.p=!printf '10%%\r50%%\rdone\nlast'";
+    let out = GitEngine::run_git_cli_streamed(&work, &["-c", script, "p"], &never, Some(sink));
+    assert_eq!(*lines.lock().expect("lock"), ["10%", "50%", "done", "last"]);
+    assert_eq!(
+        out.expect("ran"),
+        "done\nlast",
+        "progress is not in the result"
+    );
+}
+
+#[test]
+fn background_fetch_updates_the_remote_branches() {
+    let (tmp, work) = fixture();
+    let other = tmp.path().join("other");
+    let origin = tmp.path().join("origin.git");
+    let (from, to) = (origin.to_string_lossy(), other.to_string_lossy());
+    git(tmp.path(), &["clone", "-q", &from, &to]);
+    configure(&other);
+    commit_file(&other, "n.txt", "n\n", "from elsewhere");
+    git(&other, &["push", "-q"]);
+    let never = CancelToken::never();
+    GitEngine::fetch_unattended(&work, &never).expect("fetch");
+    assert_eq!(git(&work, &["rev-parse", "origin/main"]), head(&other));
+    git(&work, &["remote", "remove", "origin"]);
+    assert_eq!(
+        GitEngine::fetch_unattended(&work, &never).expect("no remote"),
+        ""
+    );
 }

@@ -17,7 +17,7 @@ use crate::theme::AppPalette;
 use crate::widgets;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Galley, Pos2, Rect, ScrollArea, Sense, Vec2};
-use git_core::{DiffFile, DiffLine, DiffLineKind, LineMode, SyntaxKind};
+use git_core::{DiffFile, DiffLine, DiffLineKind, LineMode, SyntaxKind, SyntaxSpan};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -618,9 +618,21 @@ fn line_job(line: &DiffLine, palette: &AppPalette, font: &FontId) -> LayoutJob {
     } else {
         palette.text_primary
     };
-    let text = line.content.as_str();
+    append_code(&mut job, &line.content, &line.spans, palette, font, base);
+    job
+}
+
+/// Appends `text`, coloured by its syntax spans and with `base` elsewhere.
+pub fn append_code(
+    job: &mut LayoutJob,
+    text: &str,
+    spans: &[SyntaxSpan],
+    palette: &AppPalette,
+    font: &FontId,
+    base: Color32,
+) {
     let mut pos = 0usize;
-    for span in &line.spans {
+    for span in spans {
         let (start, end) = (span.start as usize, span.end as usize);
         let (Some(before), Some(token)) = (text.get(pos..start), text.get(start..end)) else {
             continue;
@@ -636,7 +648,6 @@ fn line_job(line: &DiffLine, palette: &AppPalette, font: &FontId) -> LayoutJob {
     {
         job.append(rest, 0.0, fmt(font, base));
     }
-    job
 }
 
 fn syntax_color(p: &AppPalette, kind: SyntaxKind) -> Color32 {

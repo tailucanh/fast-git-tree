@@ -1,6 +1,7 @@
 //! The File Status view: staged and unstaged files, their diff, and the commit message.
 
 use crate::app::{Cx, RepoTab};
+use crate::blame::BlameTarget;
 use crate::chrome::{self, popup};
 use crate::commands::Cmd;
 use crate::dialogs::{self, ConfirmDialog, Dialog};
@@ -221,13 +222,23 @@ pub fn sort_picker(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, labels: [&str; 2]) {
     }
 }
 
-/// Runs a context-menu entry on files of the repository.
-pub fn file_command(cmd: FileCommand, paths: Vec<String>, state: &str) -> Option<Cmd> {
+/// Runs a context-menu entry on files of the repository. `rev`: the commit that lists them;
+/// `None` is the working copy.
+pub fn file_command(
+    cmd: FileCommand,
+    paths: Vec<String>,
+    state: &str,
+    rev: Option<&str>,
+) -> Option<Cmd> {
     let rebasing = state == "rebase";
     Some(match cmd {
         FileCommand::Open => Cmd::OpenPath(paths.into_iter().next()?),
         FileCommand::ShowInExplorer => Cmd::Reveal(paths.into_iter().next()?),
         FileCommand::Log => Cmd::Search(SearchKind::FileHistory, paths.into_iter().next()?),
+        FileCommand::Blame => Cmd::Blame(BlameTarget {
+            file: paths.into_iter().next()?,
+            rev: rev.map(str::to_string),
+        }),
         FileCommand::Ignore => Cmd::Ignore(paths),
         FileCommand::StopTracking => Cmd::StopTracking(paths),
         FileCommand::ResolveMine => chrome::resolve(&paths, Some(true), rebasing),
@@ -464,7 +475,7 @@ fn list(ui: &mut Ui, tab: &mut RepoTab, snap: &Arc<RepoSnapshot>, staged: bool, 
         Some(ListEvent::Discard(idx)) => cx.cmds.extend(confirm_discard(paths(idx))),
         Some(ListEvent::Menu(cmd, idx)) => {
             let state = &snap.status.repo_state;
-            cx.cmds.extend(file_command(cmd, paths(idx), state));
+            cx.cmds.extend(file_command(cmd, paths(idx), state, None));
         }
     }
 }

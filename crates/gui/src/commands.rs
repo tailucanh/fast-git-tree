@@ -2,6 +2,7 @@
 //! frame is drawn, so no view has to borrow the whole application.
 
 use crate::app::WorkspaceView;
+use crate::blame::BlameTarget;
 use crate::dialogs::Dialog;
 use crate::log_table::LogSel;
 use git_core::{MutationAction, SearchKind};
@@ -55,6 +56,14 @@ pub enum Cmd {
     /// The order of the file lists changed.
     Resort,
     Search(SearchKind, String),
+    Blame(BlameTarget),
+    /// Back to the target shown before this one.
+    BlameBack,
+    CloseBlame,
+    /// The interactive rebase sheet for the commits after this one.
+    InteractiveRebase(String),
+    /// Minutes between checks of the remotes; 0 turns them off.
+    AutoFetch(u32),
     Copy(String),
 }
 

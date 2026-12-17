@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -907,12 +908,18 @@ impl GitEngine {
         message: &str,
         flags: &[&str],
         cancel: &CancelToken,
+        sink: Option<OutputSink>,
     ) -> Result<String> {
         // Without useConfigOnly git would invent an identity from the machine name.
         let mut args = vec!["-c", "user.useConfigOnly=true", "commit", "--file=-"];
         args.extend(flags);
         let message = message.trim().as_bytes().to_vec();
-        Self::run_git(path, &args, Some(message), cancel)
+        let run = GitRun {
+            input: Some(message),
+            sink,
+            ..GitRun::new(path, &args)
+        };
+        run.output(cancel).map(|(out, err)| joined(&out, &err))
     }
 
     fn signature(repo: &Repository) -> Result<git2::Signature<'static>> {
@@ -1006,32 +1013,89 @@ impl GitEngine {
         args: &[&str],
         cancel: &CancelToken,
     ) -> Result<String> {
-        Self::run_git(path, args, None, cancel)
+        Self::run_git_cli_streamed(path, args, cancel, None)
     }
 
-    /// Runs `git`, feeding `input` to its stdin.
-    fn run_git(
+    /// Also hands every line to `sink` as soon as git prints it.
+    pub fn run_git_cli_streamed(
         path: &Path,
         args: &[&str],
-        input: Option<Vec<u8>>,
         cancel: &CancelToken,
+        sink: Option<OutputSink>,
     ) -> Result<String> {
+        let run = GitRun {
+            sink,
+            ..GitRun::new(path, args)
+        };
+        run.output(cancel).map(|(out, err)| joined(&out, &err))
+    }
+
+    /// What git wrote to stdout, as it is.
+    pub(crate) fn git_stdout(path: &Path, args: &[&str], cancel: &CancelToken) -> Result<String> {
+        GitRun::new(path, args).output(cancel).map(|(out, _)| out)
+    }
+
+    /// `git fetch` nobody is watching: it must fail rather than ask for a password. Does
+    /// nothing in a repository without remotes.
+    pub fn fetch_unattended(path: &Path, cancel: &CancelToken) -> Result<String> {
+        if Self::open_repo(path)?.remotes()?.is_empty() {
+            return Ok(String::new());
+        }
+        let run = GitRun {
+            unattended: true,
+            ..GitRun::new(path, &["fetch", "--no-auto-gc"])
+        };
+        run.output(cancel).map(|(out, err)| joined(&out, &err))
+    }
+}
+
+/// Receives the output of a running `git`, one line at a time.
+pub type OutputSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+struct GitRun<'a> {
+    path: &'a Path,
+    args: &'a [&'a str],
+    input: Option<Vec<u8>>,
+    sink: Option<OutputSink>,
+    /// Never open a window to ask for credentials.
+    unattended: bool,
+}
+
+impl<'a> GitRun<'a> {
+    fn new(path: &'a Path, args: &'a [&'a str]) -> Self {
+        Self {
+            path,
+            args,
+            input: None,
+            sink: None,
+            unattended: false,
+        }
+    }
+
+    /// Runs `git` and returns its stdout and stderr.
+    fn output(self, cancel: &CancelToken) -> Result<(String, String)> {
         if cancel.is_cancelled() {
             return Err(GitCoreError::Cancelled);
         }
         let mut cmd = Command::new(find_git_executable());
-        cmd.current_dir(path)
-            .args(args)
+        cmd.current_dir(self.path)
+            .args(self.args)
             .env("GIT_TERMINAL_PROMPT", "0")
             // No terminal to edit in: take the message git prepared.
             .env("GIT_EDITOR", "true")
-            .stdin(if input.is_some() {
+            .env_remove("GIT_SEQUENCE_EDITOR")
+            .stdin(if self.input.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if self.unattended {
+            cmd.env("GCM_INTERACTIVE", "never")
+                .env("GIT_ASKPASS", "true")
+                .env("SSH_ASKPASS_REQUIRE", "never");
+        }
 
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1040,15 +1104,17 @@ impl GitEngine {
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
 
         let mut child = cmd.spawn()?;
-        if let (Some(mut stdin), Some(bytes)) = (child.stdin.take(), input) {
+        if let (Some(mut stdin), Some(bytes)) = (child.stdin.take(), self.input) {
             std::thread::spawn(move || {
                 // A git that exits early closes the pipe; its exit code tells what happened.
                 let _ = std::io::Write::write_all(&mut stdin, &bytes);
             });
         }
         // Drain both pipes on their own threads so a chatty git cannot block on a full pipe.
-        let out_reader = child.stdout.take().map(spawn_pipe_reader);
-        let err_reader = child.stderr.take().map(spawn_pipe_reader);
+        let stdout = child.stdout.take();
+        let out_reader = stdout.map(|p| spawn_pipe_reader(p, self.sink.clone()));
+        let stderr = child.stderr.take();
+        let err_reader = stderr.map(|p| spawn_pipe_reader(p, self.sink));
 
         let status = loop {
             if let Some(status) = child.try_wait()? {
@@ -1063,30 +1129,38 @@ impl GitEngine {
 
         let stdout = out_reader.map(join_pipe_reader).unwrap_or_default();
         let stderr = err_reader.map(join_pipe_reader).unwrap_or_default();
-
         if status.success() {
-            let combined = if stderr.trim().is_empty() {
-                stdout
-            } else if stdout.trim().is_empty() {
-                stderr
-            } else {
-                format!("{stdout}\n{stderr}")
-            };
-            Ok(combined.trim().to_string())
-        } else {
-            Err(GitCoreError::GitCliFailed {
-                code: status.code().unwrap_or(-1),
-                stderr: if stderr.trim().is_empty() {
-                    stdout
-                } else {
-                    stderr
-                },
-            })
+            return Ok((stdout, stderr));
         }
+        let said = if stderr.trim().is_empty() {
+            stdout
+        } else {
+            stderr
+        };
+        Err(GitCoreError::GitCliFailed {
+            code: status.code().unwrap_or(-1),
+            stderr: without_progress(said.trim()),
+        })
     }
 }
 
-fn commit_entry(commit: &git2::Commit<'_>) -> CommitEntry {
+/// Both outputs of a command that worked, as one text.
+fn joined(stdout: &str, stderr: &str) -> String {
+    let parts = [stdout.trim(), stderr.trim()];
+    let parts: Vec<&str> = parts.into_iter().filter(|s| !s.is_empty()).collect();
+    without_progress(&parts.join("\n"))
+}
+
+/// What a terminal would still show: a progress line ends in `\r` and is written over.
+fn without_progress(text: &str) -> String {
+    let last = |line: &str| {
+        let line = line.trim_end_matches('\r');
+        line.rsplit('\r').next().unwrap_or(line).to_string()
+    };
+    text.split('\n').map(last).collect::<Vec<_>>().join("\n")
+}
+
+pub(crate) fn commit_entry(commit: &git2::Commit<'_>) -> CommitEntry {
     let oid = commit.id().to_string();
     let message = commit.message().unwrap_or("").to_string();
     let summary = commit
@@ -1146,11 +1220,38 @@ fn kill_process_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> JoinHandle<Vec<u8>> {
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    mut pipe: R,
+    sink: Option<OutputSink>,
+) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        buf
+        let mut all = Vec::new();
+        let Some(sink) = sink else {
+            let _ = pipe.read_to_end(&mut all);
+            return all;
+        };
+        let emit = |bytes: &[u8]| {
+            let line = String::from_utf8_lossy(bytes);
+            if !line.trim().is_empty() {
+                sink(line.trim_end());
+            }
+        };
+        let mut chunk = [0u8; 4096];
+        // Start of the line not handed out yet.
+        let mut start = 0;
+        while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+            let from = all.len();
+            all.extend_from_slice(&chunk[..n]);
+            for i in from..all.len() {
+                // Progress lines end in `\r`.
+                if matches!(all[i], b'\n' | b'\r') {
+                    emit(&all[start..i]);
+                    start = i + 1;
+                }
+            }
+        }
+        emit(&all[start..]);
+        all
     })
 }
 

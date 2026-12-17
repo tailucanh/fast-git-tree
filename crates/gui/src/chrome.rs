@@ -2,6 +2,7 @@
 //! resize the window.
 
 use crate::app::{RepoTab, WorkspaceView};
+use crate::blame::BlameTarget;
 use crate::commands::Cmd;
 use crate::dialogs::{
     BranchDialog, CloneDialog, ConfirmDialog, Dialog, MergeDialog, PullDialog, PushDialog,
@@ -389,6 +390,17 @@ fn menus_ui(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
             cmds.push(Cmd::Terminal);
         }
         ui.separator();
+        ui.menu_button("Check Remotes for Updates", |ui| {
+            for minutes in [0, 5, 10, 30, 60] {
+                let text = match minutes {
+                    0 => "Never".to_string(),
+                    n => format!("Every {n} Minutes"),
+                };
+                if toggle(ui, f.settings.auto_fetch == minutes, &text) {
+                    cmds.push(Cmd::AutoFetch(minutes));
+                }
+            }
+        });
         display_options(ui, f, cmds);
     });
     menu(ui, "Help", &mut |ui| {
@@ -530,6 +542,10 @@ fn actions_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     if item(ui, one, "Log Selected…", None) {
         let kind = git_core::SearchKind::FileHistory;
         cmds.push(Cmd::Search(kind, paths[0].clone()));
+    }
+    if item(ui, one, "Blame Selected…", None) {
+        let file = paths[0].clone();
+        cmds.push(Cmd::Blame(BlameTarget { file, rev: None }));
     }
 }
 

@@ -56,6 +56,10 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub window: [f32; 2],
     pub maximized: bool,
+    /// Minutes between checks of the remotes; 0: never.
+    pub auto_fetch: u32,
+    /// The progress sheet shows everything git prints.
+    pub full_output: bool,
 }
 
 impl Default for Settings {
@@ -74,6 +78,8 @@ impl Default for Settings {
             sidebar_width: 211.0,
             window: [1360.0, 860.0],
             maximized: false,
+            auto_fetch: 10,
+            full_output: false,
         }
     }
 }
@@ -95,6 +101,7 @@ impl Settings {
                 "branch_labels" => s.branch_labels = on,
                 "tag_labels" => s.tag_labels = on,
                 "maximized" => s.maximized = on,
+                "full_output" => s.full_output = on,
                 _ => {}
             }
             let Some(n) = number() else { continue };
@@ -104,6 +111,7 @@ impl Settings {
                 "column.author" => s.columns.author = n.clamp(40.0, 500.0),
                 "column.commit" => s.columns.commit = n.clamp(40.0, 300.0),
                 "sidebar" => s.sidebar_width = n.clamp(150.0, 600.0),
+                "auto_fetch" => s.auto_fetch = n.clamp(0.0, 1_440.0) as u32,
                 "window.width" => s.window[0] = n.clamp(920.0, 10_000.0),
                 "window.height" => s.window[1] = n.clamp(600.0, 10_000.0),
                 _ => {
@@ -149,6 +157,8 @@ impl Settings {
             format!("branch_labels={}", bit(self.branch_labels)),
             format!("tag_labels={}", bit(self.tag_labels)),
             format!("maximized={}", bit(self.maximized)),
+            format!("full_output={}", bit(self.full_output)),
+            format!("auto_fetch={}", self.auto_fetch),
             format!("column.date={}", self.columns.date),
             format!("column.author={}", self.columns.author),
             format!("column.commit={}", self.columns.commit),
@@ -205,6 +215,8 @@ mod tests {
             all_branches: false,
             show_remotes: false,
             maximized: true,
+            auto_fetch: 0,
+            full_output: true,
             window: [1500.0, 980.0],
             ..Default::default()
         };

@@ -7,6 +7,7 @@ use crate::commands::Cmd;
 use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::log_table::{self, LogColumns, LogEvent, LogOptions, LogSel};
+use crate::rebase::{self, RebaseDialog};
 use crate::system;
 use crate::theme::AppPalette;
 use egui::{Align, Color32, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
@@ -33,6 +34,7 @@ pub enum Dialog {
     Settings(SettingsDialog),
     Flow(FlowDialog),
     Clone(CloneDialog),
+    Rebase(RebaseDialog),
 }
 
 pub enum Outcome {
@@ -528,6 +530,10 @@ pub fn commit_menu(ui: &mut Ui, c: &CommitEntry, snap: &RepoSnapshot, cmds: &mut
     entry(ui, "Rebase…", &|| {
         Some(confirm_rebase(current, &c.short_oid, &c.oid))
     });
+    let children = format!("Rebase children of {} interactively…", c.short_oid);
+    entry(ui, &children, &|| {
+        Some(Cmd::InteractiveRebase(c.oid.clone()))
+    });
     ui.separator();
     entry(ui, "Tag…", &|| {
         let d = TagDialog::new(snap, Some(&c.oid));
@@ -648,7 +654,11 @@ fn buttons(ui: &mut Ui, ok: &str, enabled: bool) -> Option<bool> {
         let main = egui::Button::new(RichText::new(ok).font(fonts::bold(12.0)))
             .min_size(size)
             .stroke(egui::Stroke::new(2.0_f32, accent));
+        // In a message, Enter starts a new line.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let typing = ui.data(|d| d.get_temp(egui::Id::new(MULTILINE_FOCUS))) == Some(pass);
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none());
+        let enter = enter && !typing;
         if ui.add_enabled(enabled, main).clicked() || (enabled && enter) {
             out = Some(true);
         }
@@ -658,7 +668,7 @@ fn buttons(ui: &mut Ui, ok: &str, enabled: bool) -> Option<bool> {
 
 /// `buttons`, giving `cmd` when the main one is pressed. `cmd` is `None` while the form is
 /// incomplete, which also disables the button.
-fn finish(ui: &mut Ui, ok: &str, cmd: Option<Cmd>) -> Option<Outcome> {
+pub fn finish(ui: &mut Ui, ok: &str, cmd: Option<Cmd>) -> Option<Outcome> {
     match buttons(ui, ok, cmd.is_some())? {
         true => cmd.map(Outcome::Do),
         false => Some(Outcome::Cancel),
@@ -683,6 +693,20 @@ fn text(ui: &mut Ui, value: &mut String, focus: bool) {
     let resp = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
     if focus {
         resp.request_focus();
+    }
+}
+
+/// Set to the number of the pass in which a `multiline` field had the focus.
+const MULTILINE_FOCUS: &str = "multiline_focus";
+
+/// Text field of several lines. While it has the focus, Enter does not press the main button.
+pub fn multiline(ui: &mut Ui, value: &mut String, rows: usize) {
+    let edit = egui::TextEdit::multiline(value)
+        .desired_rows(rows)
+        .desired_width(f32::INFINITY);
+    if ui.add(edit).has_focus() {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(MULTILINE_FOCUS), pass));
     }
 }
 
@@ -793,6 +817,16 @@ pub fn show(
             });
             finish(ui, "OK", cmd)
         }),
+        Dialog::Rebase(d) => {
+            let screen = ctx.screen_rect();
+            // What the sheet needs besides the list.
+            let room = (screen.bottom() - top - 330.0).clamp(100.0, 420.0);
+            let list_h = d.list_height().min(room);
+            let title = "Interactive Rebase";
+            sheet(ctx, p, top, 1000.0, title, cancel, |ui| {
+                rebase::show(ui, p, d, list_h)
+            })
+        }
         Dialog::Merge(d) => merge_ui(ctx, p, top, d, snap),
         Dialog::Push(d) => {
             let title = format!("Push : {}", repo_name(snap));
@@ -1244,11 +1278,7 @@ fn tag_ui(
     egui::CollapsingHeader::new("Advanced Options").show(ui, |ui| {
         ui.checkbox(&mut d.force, "Move existing tag");
         ui.label("Message (leave empty for a lightweight tag):");
-        ui.add(
-            egui::TextEdit::multiline(&mut d.message)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
+        multiline(ui, &mut d.message, 3);
     });
     let name = d.name.trim();
     let cmd = d

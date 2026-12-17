@@ -5,7 +5,7 @@ use crate::fonts;
 use crate::graph_painter::{NodeStyle, graph_column_width, paint_graph_row};
 use crate::icons::{self, Icon};
 use crate::theme::AppPalette;
-use crate::widgets::{elided, text_at};
+use crate::widgets::{double_clicked, elided, text_at};
 use chrono::{DateTime, Local};
 use egui::{Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2};
 use git_core::{CommitEntry, GraphRow, RefKind, RefLabel};
@@ -177,7 +177,7 @@ pub fn show(
                         }
                         commit_row(ui, p, rect, &e, c, is_head, is_sel, o);
                         resp.context_menu(|ui| menu(ui, c));
-                        if resp.double_clicked() {
+                        if double_clicked(&resp) {
                             event = Some(LogEvent::Activate(c.oid.clone()));
                         }
                     }

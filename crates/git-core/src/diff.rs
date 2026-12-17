@@ -36,7 +36,7 @@ const MAX_DISPLAY_BYTES: usize = 2_000;
 
 /// Display text of a diff line: no line ending, tabs expanded to 4 columns, clipped.
 /// Returns the text and, if clipped, how many bytes were left out.
-fn display_text(raw: &str) -> (String, Option<usize>) {
+pub(crate) fn display_text(raw: &str) -> (String, Option<usize>) {
     let trimmed = raw.trim_end_matches(['\r', '\n']);
     let mut out = String::with_capacity(trimmed.len().min(MAX_DISPLAY_BYTES + 8));
     let mut col = 0usize;

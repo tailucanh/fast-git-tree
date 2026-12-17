@@ -290,6 +290,7 @@ pub enum FileCommand {
     Open,
     ShowInExplorer,
     Log,
+    Blame,
     Ignore,
     StopTracking,
     ResolveMine,
@@ -511,6 +512,7 @@ pub fn show_list(
                                 command(ui, "Stop Tracking", FileCommand::StopTracking);
                             }
                             command(ui, "Log Selected…", FileCommand::Log);
+                            command(ui, "Blame Selected…", FileCommand::Blame);
                             ui.separator();
                             match buttons {
                                 RowButtons::None => {}

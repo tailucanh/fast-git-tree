@@ -1,6 +1,7 @@
 //! The application: open repositories, what the worker threads answer, and the commands the
 //! views ask for. Drawing is in the view modules.
 
+use crate::blame::{self, BlameView};
 use crate::chrome::{self, TabStrip};
 use crate::commands::Cmd;
 use crate::dialogs::{self, Dialog, FlowDialog, Outcome, sheet};
@@ -8,18 +9,20 @@ use crate::history::{self, CommitPane, HistoryBar, SearchState};
 use crate::home::{self, HomeAction, HomePage};
 use crate::layout;
 use crate::log_table::{LogSel, find_commit};
+use crate::rebase::RebaseDialog;
 use crate::settings::{Settings, read_config, write_config};
 use crate::sidebar::{self, SidebarState};
 use crate::system;
 use crate::theme::{AppPalette, ThemeMode, apply_visuals};
 use crate::toolbar;
+use crate::widgets;
 use crate::working::{self, Composer, WorkingPane};
 use chrono::Local;
-use crossbeam_channel::{Receiver, bounded};
+use crossbeam_channel::{Receiver, bounded, unbounded};
 use egui::{Align, FontId, Layout, RichText, ScrollArea, Vec2};
 use git_core::{
-    COMMITTED_THEN_FAILED, CancelSource, GitCoreError, GitEngine, LogQuery, LogScope, RepoSnapshot,
-    RepoWatcher, RepoWorker, WatchEvent, WorkerResponse,
+    COMMITTED_THEN_FAILED, CancelSource, GitCoreError, GitEngine, LogQuery, LogScope, OutputSink,
+    RepoSnapshot, RepoWatcher, RepoWorker, WatchEvent, WorkerResponse,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -32,6 +35,8 @@ const MAX_RECENT: usize = 2_000;
 const LOG_PAGE: usize = 500;
 /// Network and hook commands that take longer show the progress sheet.
 const PROGRESS_AFTER: Duration = Duration::from_millis(300);
+/// From the start to the first check of the remotes.
+const FIRST_FETCH: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceView {
@@ -46,6 +51,31 @@ pub struct Cx<'a> {
     pub worker: &'a RepoWorker,
     pub settings: &'a mut Settings,
     pub cmds: &'a mut Vec<Cmd>,
+    /// No sheet is open: keys are for the view.
+    pub keys: bool,
+}
+
+/// What a running git command printed.
+#[derive(Default)]
+struct Output(VecDeque<String>);
+
+impl Output {
+    const LINES: usize = 500;
+
+    fn push(&mut self, line: String) {
+        // "Receiving objects:  12% (3/25)" replaces the line before it, as in a terminal.
+        let step = |l: &str| {
+            let (name, rest) = l.split_once(':')?;
+            rest.contains('%').then(|| name.to_string())
+        };
+        let last = self.0.back().and_then(|l| step(l));
+        if last.is_some() && last == step(&line) {
+            self.0.pop_back();
+        } else if self.0.len() >= Self::LINES {
+            self.0.pop_front();
+        }
+        self.0.push_back(line);
+    }
 }
 
 struct Running {
@@ -67,6 +97,8 @@ pub struct RepoTab {
     pub search: SearchState,
     pub working: WorkingPane,
     pub composer: Composer,
+    /// Shown instead of the active view.
+    blame: Option<BlameView>,
     pub is_loading: bool,
     pub latest_diff_gen: u64,
     latest_snap_gen: u64,
@@ -78,6 +110,8 @@ pub struct RepoTab {
     needs_refresh: bool,
     /// Mutations queued or running, oldest first (they finish in order).
     running: VecDeque<Running>,
+    /// Output of the first of them.
+    output: Output,
     /// A git command that failed: its name and what git said.
     failed: Option<(String, String)>,
     _watcher: Option<RepoWatcher>,
@@ -102,6 +136,7 @@ impl RepoTab {
             search: SearchState::default(),
             working: WorkingPane::default(),
             composer: Composer::default(),
+            blame: None,
             is_loading: true,
             latest_diff_gen: 0,
             latest_snap_gen: 0,
@@ -110,6 +145,7 @@ impl RepoTab {
             last_error: None,
             needs_refresh: false,
             running: VecDeque::new(),
+            output: Output::default(),
             failed: None,
             _watcher: watcher,
             watch_rx,
@@ -215,6 +251,8 @@ struct CloneJob {
     since: Instant,
     cancel: CancelSource,
     rx: Receiver<git_core::Result<String>>,
+    lines: Receiver<String>,
+    output: Output,
 }
 
 pub struct FastGitTreeApp {
@@ -233,6 +271,9 @@ pub struct FastGitTreeApp {
     /// Error not tied to a repository.
     failed: Option<(String, String)>,
     clone_job: Option<CloneJob>,
+    /// When the remotes are checked next, and whether a check is running.
+    next_fetch: Instant,
+    fetching: bool,
     cmds: Vec<Cmd>,
     show_activity_log: bool,
     activity_log: VecDeque<String>,
@@ -288,6 +329,8 @@ impl FastGitTreeApp {
             dialog_fresh: false,
             failed: None,
             clone_job: None,
+            next_fetch: Instant::now() + FIRST_FETCH,
+            fetching: false,
             cmds: Vec::new(),
             show_activity_log: false,
             activity_log: VecDeque::with_capacity(200),
@@ -468,6 +511,11 @@ impl FastGitTreeApp {
             }
         }
 
+        if let Some(job) = &mut self.clone_job {
+            for line in job.lines.try_iter() {
+                job.output.push(line);
+            }
+        }
         let finished = self
             .clone_job
             .as_ref()
@@ -597,6 +645,49 @@ impl FastGitTreeApp {
                     }
                 }
             }
+            WorkerResponse::BlameLoaded {
+                gen_id,
+                repo_path,
+                result,
+            } => {
+                if let Some(i) = find(&mut self.tabs, &repo_path)
+                    && let Some(view) = &mut self.tabs[i].blame
+                    && view.latest == gen_id
+                {
+                    view.loaded(result.map_err(|e| e.to_string()));
+                }
+            }
+            WorkerResponse::MutationOutput { repo_path, line } => {
+                if let Some(i) = find(&mut self.tabs, &repo_path) {
+                    self.tabs[i].output.push(line);
+                }
+            }
+            WorkerResponse::BackgroundFetched {
+                repo_path,
+                result,
+                last,
+            } => {
+                self.fetching &= !last;
+                let name = home::repo_name(&repo_path);
+                let updated = match &result {
+                    Ok(out) if out.is_empty() => false,
+                    Ok(out) => {
+                        log.push(format!("{name}: new on the remote: {out}"));
+                        true
+                    }
+                    Err(e) => {
+                        log.push(format!("{name}: the remote could not be checked: {e}"));
+                        false
+                    }
+                };
+                // The watcher reloads the tab shown; the others show their counts too.
+                let found = find(&mut self.tabs, &repo_path);
+                if let Some(i) = found.filter(|&i| updated && i != self.active_tab)
+                    && self.tabs[i].snapshot.is_some()
+                {
+                    self.tabs[i].load(&self.worker, &self.settings);
+                }
+            }
             WorkerResponse::MutationFinished {
                 label,
                 repo_path,
@@ -613,6 +704,7 @@ impl FastGitTreeApp {
                 if let Some(i) = find(&mut self.tabs, &repo_path) {
                     let tab = &mut self.tabs[i];
                     tab.running.pop_front();
+                    tab.output = Output::default();
                     let committed = match &output {
                         Ok(_) => true,
                         Err(e) => e.starts_with(COMMITTED_THEN_FAILED),
@@ -682,12 +774,21 @@ impl FastGitTreeApp {
             }
             Cmd::Copy(text) => ctx.copy_text(text),
             Cmd::Clone { url, dest } => self.start_clone(url, dest, ctx),
+            Cmd::AutoFetch(minutes) => {
+                self.settings.auto_fetch = minutes;
+                self.next_fetch = Instant::now();
+            }
             Cmd::CancelGit => self.worker.cancel_mutations(),
             Cmd::Refresh => {
                 if self.showing_home() {
                     self.home.refresh(&self.recent_repos, ctx);
                 } else {
                     self.refresh_active_tab();
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                        && let Some(view) = &mut tab.blame
+                    {
+                        view.request(&tab.repo_path, &self.worker);
+                    }
                 }
             }
             Cmd::Resort => {
@@ -749,7 +850,33 @@ impl FastGitTreeApp {
             }
             _ => {}
         }
+        if matches!(
+            cmd,
+            Cmd::View(_) | Cmd::StartCommit | Cmd::Jump(_) | Cmd::JumpTo(_) | Cmd::Search(..)
+        ) {
+            tab.blame = None;
+        }
         match cmd {
+            Cmd::Blame(target) => match &mut tab.blame {
+                Some(view) => view.go(target, &repo, &self.worker),
+                None => tab.blame = Some(BlameView::open(target, &repo, &self.worker)),
+            },
+            Cmd::BlameBack => {
+                if let Some(view) = &mut tab.blame {
+                    view.go_back(&repo, &self.worker);
+                }
+            }
+            Cmd::CloseBlame => tab.blame = None,
+            Cmd::InteractiveRebase(base) => {
+                let Some(snap) = &tab.snapshot else { return };
+                match GitEngine::rebase_candidates(&repo, &base) {
+                    Ok(commits) => {
+                        let d = RebaseDialog::new(base, commits, snap);
+                        self.cmds.push(Cmd::dialog(Dialog::Rebase(d)));
+                    }
+                    Err(e) => tab.failed = Some(("Interactive Rebase".into(), e.to_string())),
+                }
+            }
             Cmd::View(view) => {
                 if tab.active_view != view {
                     tab.active_view = view;
@@ -862,13 +989,20 @@ impl FastGitTreeApp {
         let cancel = CancelSource::new();
         let token = cancel.token();
         let (tx, rx) = bounded(1);
+        let (line_tx, lines) = unbounded();
         let target = dest.clone();
         let ctx = ctx.clone();
+        let wake = ctx.clone();
+        let sink: OutputSink = Arc::new(move |line: &str| {
+            let _ = line_tx.send(line.to_string());
+            wake.request_repaint();
+        });
         std::thread::spawn(move || {
             let parent = target.parent().unwrap_or(Path::new(".")).to_path_buf();
             let dest = target.display().to_string();
-            let args = ["clone", "--recurse-submodules", "--", &url, &dest];
-            let result = GitEngine::run_git_cli_cancellable(&parent, &args, &token);
+            let options = ["clone", "--progress", "--recurse-submodules", "--"];
+            let args = [&options[..], &[&url, &dest]].concat();
+            let result = GitEngine::run_git_cli_streamed(&parent, &args, &token, Some(sink));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -877,11 +1011,38 @@ impl FastGitTreeApp {
             since: Instant::now(),
             cancel,
             rx,
+            lines,
+            output: Output::default(),
         });
     }
 
+    /// Fetches the open repositories every `auto_fetch` minutes, as SourceTree does, so the
+    /// counts of commits to pull stay right.
+    fn check_remotes(&mut self, ctx: &egui::Context) {
+        if self.settings.auto_fetch == 0 || self.fetching || self.bench.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        if now < self.next_fetch {
+            ctx.request_repaint_after(self.next_fetch - now);
+            return;
+        }
+        let pause = Duration::from_secs(60 * u64::from(self.settings.auto_fetch));
+        self.next_fetch = now + pause;
+        // A repository with a command running waits for the next round.
+        let idle = self.tabs.iter().filter(|t| t.running.is_empty());
+        let repos: Vec<PathBuf> = idle.map(|t| t.repo_path.clone()).collect();
+        if !repos.is_empty() {
+            self.fetching = true;
+            self.worker.fetch_in_background(repos);
+        }
+        ctx.request_repaint_after(pause);
+    }
+
     fn frame_ui(&mut self, ctx: &egui::Context) {
+        widgets::note_clicks(ctx);
         self.poll_worker_and_watchers();
+        self.check_remotes(ctx);
         let p = self.palette.clone();
         let home = self.showing_home();
         let mut cmds = std::mem::take(&mut self.cmds);
@@ -945,11 +1106,17 @@ impl FastGitTreeApp {
                     });
                 });
             }
+            let sheet_open = self.dialog.is_some()
+                || self.failed.is_some()
+                || self.clone_job.is_some()
+                || tab.failed.is_some()
+                || tab.running.iter().any(|r| r.remote);
             let mut cx = Cx {
                 p: &p,
                 worker: &self.worker,
                 settings: &mut self.settings,
                 cmds: &mut cmds,
+                keys: !sheet_open,
             };
             egui::CentralPanel::default()
                 .frame(flat(p.bg_panel))
@@ -960,6 +1127,9 @@ impl FastGitTreeApp {
                             ui.centered_and_justified(|ui| ui.spinner());
                         }
                         return;
+                    }
+                    if let Some(view) = &mut tab.blame {
+                        return blame::show(ui, view, &mut cx);
                     }
                     match tab.active_view {
                         WorkspaceView::WorkingCopy => working::show(ui, tab, &mut cx),
@@ -1048,6 +1218,11 @@ impl FastGitTreeApp {
                 return;
             }
             let width = ctx.screen_rect().width() - 32.0;
+            let mut full = self.settings.full_output;
+            let output = match &self.clone_job {
+                Some(job) => Some(&job.output),
+                None => self.tabs.get(self.active_tab).map(|t| &t.output),
+            };
             let cancel = sheet(ctx, p, top, width, &label, Some(()), |ui| {
                 ui.add_space(6.0);
                 let bar = egui::ProgressBar::new(1.0)
@@ -1056,6 +1231,9 @@ impl FastGitTreeApp {
                     .animate(true);
                 ui.add(bar);
                 ui.add_space(4.0);
+                if let Some(output) = output {
+                    progress_output(ui, p, output, full);
+                }
                 let mut out = None;
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1065,10 +1243,12 @@ impl FastGitTreeApp {
                         if ui.add(stop).clicked() {
                             out = Some(());
                         }
+                        ui.checkbox(&mut full, "Show Full Output");
                     });
                 });
                 out
             });
+            self.settings.full_output = full;
             if cancel.is_some() {
                 match &self.clone_job {
                     Some(job) => job.cancel.cancel_all(),
@@ -1236,6 +1416,33 @@ impl eframe::App for FastGitTreeApp {
     }
 }
 
+/// The last line git printed, or all of them.
+fn progress_output(ui: &mut egui::Ui, p: &AppPalette, output: &Output, full: bool) {
+    let font = FontId::monospace(11.5);
+    let label = |line: &str| {
+        let text = RichText::new(line).font(font.clone()).color(p.text_muted);
+        egui::Label::new(text).truncate()
+    };
+    if !full {
+        ui.add(label(output.0.back().map_or("", String::as_str)));
+        return;
+    }
+    let frame = egui::Frame::new().fill(p.bg_card).inner_margin(4.0);
+    frame.show(ui, |ui| {
+        let area = ScrollArea::vertical()
+            .id_salt("git_output")
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .max_height(180.0);
+        let row_h = ui.fonts(|f| f.row_height(&font));
+        area.show_rows(ui, row_h, output.0.len(), |ui, range| {
+            for line in output.0.range(range) {
+                ui.add(label(line));
+            }
+        });
+    });
+}
+
 /// Adds files to `.gitignore`, each as an exact path from the repository's root.
 fn add_to_gitignore(file: &Path, paths: &[String]) -> std::io::Result<()> {
     let old = match std::fs::read_to_string(file) {
@@ -1366,6 +1573,26 @@ mod tests {
         assert_eq!(parse_session(&text), (vec![a, b], 1));
         assert_eq!(parse_session(""), (Vec::new(), 0));
         assert_eq!(parse_session("active=x\n\nD:\\r\n").1, 0);
+    }
+
+    #[test]
+    fn progress_lines_replace_each_other() {
+        let mut out = Output::default();
+        for line in [
+            "git push",
+            "Counting objects:  50% (1/2)",
+            "Counting objects: 100% (2/2), done.",
+            "Writing objects: 100% (2/2), done.",
+            "To origin",
+        ] {
+            out.push(line.into());
+        }
+        assert_eq!(out.0.len(), 4);
+        assert_eq!(out.0[1], "Counting objects: 100% (2/2), done.");
+        for i in 0..2 * Output::LINES {
+            out.push(format!("line {i}"));
+        }
+        assert_eq!(out.0.len(), Output::LINES);
     }
 
     #[test]

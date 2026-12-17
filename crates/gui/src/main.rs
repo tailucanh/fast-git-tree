@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod blame;
 mod chrome;
 mod commands;
 mod dialogs;
@@ -13,6 +14,7 @@ mod home;
 mod icons;
 mod layout;
 mod log_table;
+mod rebase;
 #[cfg(feature = "ui-script")]
 mod script;
 mod settings;

@@ -10,7 +10,7 @@ use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::log_table::LogSel;
 use crate::theme::AppPalette;
-use crate::widgets::{self, text_at};
+use crate::widgets::{self, double_clicked, text_at};
 use egui::{FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 use git_core::{MutationAction, RefKind, RefLabel, RepoSnapshot, ops};
 use std::collections::{BTreeMap, HashSet};
@@ -376,7 +376,7 @@ pub fn show(ui: &mut Ui, p: &AppPalette, tab: &mut RepoTab, cmds: &mut Vec<Cmd>)
                     if resp.clicked() {
                         cmds.extend(click(&row.node, &snap));
                     }
-                    if resp.double_clicked() {
+                    if double_clicked(&resp) {
                         cmds.extend(activate(&row.node, &snap, tab.repo_path.as_path()));
                     }
                 }

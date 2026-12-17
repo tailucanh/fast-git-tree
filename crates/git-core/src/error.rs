@@ -11,7 +11,7 @@ pub enum GitCoreError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("git cli failed ({code}): {stderr}")]
+    #[error("{stderr}\n(git exit code {code})")]
     GitCliFailed { code: i32, stderr: String },
 
     #[error("invalid argument: {0}")]
