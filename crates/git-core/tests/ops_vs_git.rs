@@ -1,7 +1,9 @@
 //! Runs the commands behind the dialogs (`git_core::ops`) on real repositories and checks the
 //! result with `git` itself.
 
-use git_core::ops::{self, MergeOptions, PushBranch, ResetMode, StashOptions, TagOptions};
+use git_core::ops::{
+    self, DiffSides, MergeOptions, PatchTarget, PushBranch, ResetMode, StashOptions, TagOptions,
+};
 use git_core::{
     CancelToken, FileChangeKind, GitEngine, LogQuery, LogScope, OutputSink, RebaseAction,
     RebaseStep, SearchKind,
@@ -596,4 +598,156 @@ fn background_fetch_updates_the_remote_branches() {
         GitEngine::fetch_unattended(&work, &never).expect("no remote"),
         ""
     );
+}
+
+/// A clone of `work` at `rev`, to apply patches to.
+fn clone_at(work: &Path, rev: &str) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().expect("tmp");
+    let copy = tmp.path().join("copy");
+    let (from, to) = (work.to_string_lossy(), copy.to_string_lossy());
+    git(tmp.path(), &["clone", "-q", &from, &to]);
+    configure(&copy);
+    git(&copy, &["reset", "-q", "--hard", rev]);
+    (tmp, copy)
+}
+
+#[test]
+fn working_copy_patch_has_every_kind_of_change() {
+    let (tmp, work) = fixture();
+    commit_file(&work, "old.txt", "will go\n", "old");
+    commit_file(&work, "gone.txt", "will move\nsame\nlines\n", "gone");
+    git(&work, &["push", "-q"]);
+    std::fs::write(work.join("a.txt"), "one\n2\nthree\n").expect("write");
+    git(&work, &["add", "a.txt"]);
+    std::fs::write(work.join("a.txt"), "one\n2\n3\n").expect("write");
+    std::fs::write(work.join("dữ liệu [1].bin"), [0u8, 1, 2, 255, 10]).expect("write");
+    std::fs::remove_file(work.join("old.txt")).expect("remove");
+    git(&work, &["mv", "gone.txt", "moved.txt"]);
+    std::fs::write(work.join("other.txt"), "not asked for\n").expect("write");
+    // Added, then deleted again: on neither side.
+    std::fs::write(work.join("ghost.txt"), "x").expect("write");
+    git(&work, &["add", "ghost.txt"]);
+    std::fs::remove_file(work.join("ghost.txt")).expect("remove");
+    let before = git(&work, &["status", "--porcelain"]);
+
+    let names = [
+        "a.txt",
+        "dữ liệu [1].bin",
+        "old.txt",
+        "gone.txt",
+        "moved.txt",
+        "ghost.txt",
+    ];
+    let names = names.map(String::from);
+    let patch = tmp.path().join("all.patch");
+    let token = CancelToken::never();
+    GitEngine::save_working_patch(&work, &names, &patch, &token).expect("patch");
+    assert_eq!(git(&work, &["status", "--porcelain"]), before, "index kept");
+
+    let (_copy_tmp, copy) = clone_at(&work, "HEAD");
+    let file = patch.to_string_lossy().to_string();
+    run(&copy, &ops::apply_patch(&file, PatchTarget::Index, false)).expect("apply");
+    for name in ["a.txt", "dữ liệu [1].bin", "moved.txt"] {
+        let read = |dir: &Path| std::fs::read(dir.join(name)).expect("read");
+        assert_eq!(read(&copy), read(&work), "{name}");
+    }
+    for name in ["old.txt", "gone.txt", "other.txt", "ghost.txt"] {
+        assert!(!copy.join(name).exists(), "{name}");
+    }
+    run(&copy, &ops::apply_patch(&file, PatchTarget::Index, true)).expect("reverse");
+    assert_eq!(git(&copy, &["status", "--porcelain"]), "");
+
+    let none = GitEngine::save_working_patch(&work, &["ghost.txt".into()], &patch, &token);
+    assert!(none.is_err());
+}
+
+#[test]
+fn patch_of_a_repository_without_commits() {
+    let tmp = TempDir::new().expect("tmp");
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(tmp.path().join("first.txt"), "hi\n").expect("write");
+    let patch = tmp.path().join("out.patch");
+    let names = ["first.txt".to_string()];
+    GitEngine::save_working_patch(tmp.path(), &names, &patch, &CancelToken::never())
+        .expect("patch");
+    let text = std::fs::read_to_string(patch).expect("read");
+    assert!(
+        text.contains("new file mode") && text.contains("+hi"),
+        "{text}"
+    );
+}
+
+#[test]
+fn commit_patch_goes_to_another_repository() {
+    let (tmp, work) = fixture();
+    let base = head(&work);
+    commit_file(&work, "a.txt", "one\ntwo\nthree\nfour\n", "Thêm dòng bốn");
+    let file = tmp.path().join("one.patch").to_string_lossy().to_string();
+    run(&work, &ops::save_commit_patch(&head(&work), &file)).expect("save");
+
+    let (_copy_tmp, copy) = clone_at(&work, &base);
+    run(
+        &copy,
+        &ops::apply_patch(&file, PatchTarget::WorkingCopy, false),
+    )
+    .expect("apply");
+    assert_eq!(git(&copy, &["status", "--porcelain"]), "M a.txt");
+    git(&copy, &["checkout", "-q", "--", "a.txt"]);
+    run(&copy, &ops::apply_patch(&file, PatchTarget::Commits, false)).expect("am");
+    assert_eq!(git(&copy, &["log", "-1", "--format=%s"]), "Thêm dòng bốn");
+
+    // A conflict leaves an operation that can be aborted.
+    git(&copy, &["reset", "-q", "--hard", &base]);
+    commit_file(&copy, "a.txt", "one\ntwo\nthree\nfive\n", "other");
+    let other = head(&copy);
+    run(&copy, &ops::apply_patch(&file, PatchTarget::Commits, false)).expect_err("conflict");
+    let repo = GitEngine::open_repo(&copy).expect("repo");
+    let state = GitEngine::read_status(&repo).expect("status").repo_state;
+    assert_eq!(state, "patch");
+    let abort = ops::continue_or_abort(&state, true).expect("command");
+    run(&copy, &abort).expect("abort");
+    assert_eq!(head(&copy), other);
+}
+
+#[test]
+fn external_tools_get_the_right_versions() {
+    let (tmp, work) = fixture();
+    let first = head(&work);
+    commit_file(&work, "a.txt", "committed\n", "second");
+    std::fs::write(work.join("a.txt"), "staged\n").expect("write");
+    git(&work, &["add", "a.txt"]);
+    std::fs::write(work.join("a.txt"), "working\n").expect("write");
+    let log = tmp.path().join("seen.txt");
+    let log_arg = log.to_string_lossy().replace('\\', "/");
+    let cmd = format!("cat \"$LOCAL\" \"$REMOTE\" > '{log_arg}'");
+    git(&work, &["config", "difftool.fake.cmd", &cmd]);
+    let seen = |sides: DiffSides| {
+        run(&work, &ops::difftool("fake", &sides, "a.txt")).expect("difftool");
+        std::fs::read_to_string(&log).expect("log")
+    };
+    assert_eq!(seen(DiffSides::Unstaged), "staged\nworking\n");
+    assert_eq!(seen(DiffSides::Staged), "committed\nstaged\n");
+    let last = head(&work);
+    let base = GitEngine::diff_base(&work, &last).expect("base");
+    assert_eq!(base, first);
+    let sides = DiffSides::Commits(base, last);
+    assert_eq!(seen(sides), "one\ntwo\nthree\ncommitted\n");
+    let root = GitEngine::diff_base(&work, &first).expect("base");
+    let sides = DiffSides::Commits(root, first.clone());
+    assert_eq!(seen(sides), "one\ntwo\nthree\n");
+
+    // A merge tool: what it saves is staged, and no backup stays behind.
+    git(&work, &["reset", "-q", "--hard"]);
+    git(&work, &["switch", "-q", "-c", "side", &first]);
+    commit_file(&work, "a.txt", "side\n", "side");
+    run(&work, &ops::merge("main", MergeOptions::default())).expect_err("conflict");
+    git(
+        &work,
+        &["config", "mergetool.fake.cmd", "echo both > \"$MERGED\""],
+    );
+    git(&work, &["config", "mergetool.fake.trustExitCode", "true"]);
+    run(&work, &ops::mergetool("fake", "a.txt")).expect("mergetool");
+    assert_eq!(git(&work, &["status", "--porcelain"]), "M  a.txt");
+    let text = std::fs::read_to_string(work.join("a.txt")).expect("read");
+    assert_eq!(text.trim(), "both");
 }

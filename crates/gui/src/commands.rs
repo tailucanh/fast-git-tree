@@ -45,6 +45,18 @@ pub enum Cmd {
     /// Paths are relative to the repository.
     OpenPath(String),
     Reveal(String),
+    /// Compare a file in the external program.
+    ExternalDiff(DiffTarget, String),
+    /// Resolve a conflicted file in the external program.
+    ExternalMerge(String),
+    /// Program for the two above (`ops::TOOLS`); empty: the one in git's configuration.
+    UseTool(&'static str),
+    /// Ask for a file and save the changes of these paths in it; no paths: every change.
+    SavePatch(Vec<String>),
+    SaveCommitPatch {
+        oid: String,
+        summary: String,
+    },
     StopTracking(Vec<String>),
     Ignore(Vec<String>),
     /// Select an entry of the history and scroll to it.
@@ -65,6 +77,14 @@ pub enum Cmd {
     /// Minutes between checks of the remotes; 0 turns them off.
     AutoFetch(u32),
     Copy(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum DiffTarget {
+    Unstaged,
+    Staged,
+    /// A commit and its first parent.
+    Commit(String),
 }
 
 impl Cmd {

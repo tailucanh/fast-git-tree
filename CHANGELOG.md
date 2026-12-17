@@ -11,6 +11,8 @@ Giao diện mới theo bố cục SourceTree, và những lệnh git còn thiế
 - Chữ giống SourceTree: cùng font, cỡ, màu, và cùng cách vẽ của Windows (ClearType, hinting). Diff xếp dòng sát như SourceTree, số dòng đứng yên khi cuộn ngang, dấu cách hiện thành chấm mờ. Hiện được chữ Trung, Nhật, Hàn.
 - **Blame**: ai sửa dòng nào, ở commit nào; xem tiếp file trước commit đó.
 - **Interactive rebase**: sắp xếp lại, sửa message, gộp, xoá, hoặc dừng lại để sửa từng commit.
+- So sánh file và gỡ xung đột bằng chương trình ngoài (VS Code, WinMerge, Beyond Compare, KDiff3, Meld…): Ctrl+D hoặc menu chuột phải, chọn chương trình trong Tools > External Diff and Merge Tool.
+- Tạo patch từ commit hoặc từ các file đang sửa, và áp patch (vào working copy, vào index, hoặc thành commit).
 - Xem output của `git` trong lúc lệnh đang chạy.
 - Tự fetch các repo đang mở mỗi 10 phút (đổi hoặc tắt trong Tools > Check Remotes for Updates). Không bao giờ hỏi mật khẩu.
 

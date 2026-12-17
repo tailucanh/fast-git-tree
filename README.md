@@ -32,6 +32,7 @@ Các module trong `git-core`:
 - `ops.rs`: dựng tham số `git` cho từng hộp thoại (merge, pull, push, fetch, stash, tag, branch, reset, cherry-pick, revert, giải xung đột, Git-flow). Chỉ dựng lệnh, không chạy, nên test được từng lệnh.
 - `blame.rs`: đọc `git blame --porcelain`, theo được file đổi tên, tô màu cú pháp.
 - `rebase.rs`: danh sách commit rebase được và chạy `git rebase -i` với todo dựng sẵn; sửa message bằng cách tạo bản sao của commit với message mới, nên không cần trình soạn thảo.
+- `patch.rs`: patch của các thay đổi chưa commit, kể cả file mới, dựng bằng một index tạm nên không đụng tới index của repo.
 - `partial.rs`: dựng patch chỉ gồm các dòng được chọn trong một hunk (giống `git add -p`): dòng `-` không chọn thành context, dòng `+` không chọn bị bỏ; khi unstage/discard thì làm ngược lại rồi đảo patch. Trong một khối thay đổi, dòng xoá thứ i đi cặp với dòng thêm thứ i để giữ đúng thứ tự dòng. Diff của commit tải trước tối đa `COMMIT_LINE_BUDGET` (30.000 dòng); file vượt ngân sách được liệt kê với `omitted = true` và tải riêng khi người dùng mở.
 - `syntax.rs`: tô màu cú pháp cho 24 ngôn ngữ (Rust, C/C++, C#, Java, Kotlin/Gradle, Go, JS/TS, Python, Ruby, PHP, Shell, PowerShell, SQL, Lua, YAML, TOML/INI, JSON, HTML/XML, CSS, Dart, Swift, Markdown). Lexer theo bảng, không regex, ~124 MB/s; chạy ở luồng read cùng lúc parse diff, nhớ trạng thái comment khối/chuỗi nhiều dòng riêng cho phía cũ và phía mới.
 

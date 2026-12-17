@@ -6,6 +6,7 @@ pub mod graph;
 pub mod models;
 pub mod ops;
 pub mod partial;
+pub mod patch;
 pub mod rebase;
 pub mod repo;
 pub mod syntax;

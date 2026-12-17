@@ -285,7 +285,7 @@ impl GitEngine {
             RepositoryState::Rebase
             | RepositoryState::RebaseInteractive
             | RepositoryState::RebaseMerge => "rebase",
-            RepositoryState::ApplyMailbox | RepositoryState::ApplyMailboxOrRebase => "am",
+            RepositoryState::ApplyMailbox | RepositoryState::ApplyMailboxOrRebase => "patch",
         }
         .to_string();
 
@@ -1052,28 +1052,31 @@ impl GitEngine {
 /// Receives the output of a running `git`, one line at a time.
 pub type OutputSink = Arc<dyn Fn(&str) + Send + Sync>;
 
-struct GitRun<'a> {
-    path: &'a Path,
-    args: &'a [&'a str],
-    input: Option<Vec<u8>>,
-    sink: Option<OutputSink>,
+pub(crate) struct GitRun<'a> {
+    pub path: &'a Path,
+    pub args: &'a [&'a str],
+    pub input: Option<Vec<u8>>,
+    /// Index file to use instead of the repository's.
+    pub index: Option<&'a Path>,
+    pub sink: Option<OutputSink>,
     /// Never open a window to ask for credentials.
-    unattended: bool,
+    pub unattended: bool,
 }
 
 impl<'a> GitRun<'a> {
-    fn new(path: &'a Path, args: &'a [&'a str]) -> Self {
+    pub fn new(path: &'a Path, args: &'a [&'a str]) -> Self {
         Self {
             path,
             args,
             input: None,
+            index: None,
             sink: None,
             unattended: false,
         }
     }
 
     /// Runs `git` and returns its stdout and stderr.
-    fn output(self, cancel: &CancelToken) -> Result<(String, String)> {
+    pub fn output(self, cancel: &CancelToken) -> Result<(String, String)> {
         if cancel.is_cancelled() {
             return Err(GitCoreError::Cancelled);
         }
@@ -1091,6 +1094,9 @@ impl<'a> GitRun<'a> {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(index) = self.index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
         if self.unattended {
             cmd.env("GCM_INTERACTIVE", "never")
                 .env("GIT_ASKPASS", "true")

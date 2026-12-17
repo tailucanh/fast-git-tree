@@ -322,6 +322,89 @@ pub fn resolve_conflicts(paths: &[String], mine: bool, rebasing: bool) -> Vec<Ve
     vec![checkout, add]
 }
 
+/// Programs git can start to compare and merge files, with the names to show for them.
+pub const TOOLS: [(&str, &str); 8] = [
+    ("vscode", "Visual Studio Code"),
+    ("winmerge", "WinMerge"),
+    ("bc", "Beyond Compare"),
+    ("kdiff3", "KDiff3"),
+    ("meld", "Meld"),
+    ("p4merge", "P4Merge"),
+    ("araxis", "Araxis Merge"),
+    ("smerge", "Sublime Merge"),
+];
+
+/// What an external diff compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSides {
+    /// Index and working copy.
+    Unstaged,
+    /// HEAD and index.
+    Staged,
+    /// Two commits (or trees).
+    Commits(String, String),
+}
+
+/// Shows one file in an external program; returns when the program is closed. With an empty
+/// `tool`, the one in git's configuration.
+pub fn difftool(tool: &str, sides: &DiffSides, path: &str) -> Vec<String> {
+    let mut out = args(&["--literal-pathspecs", "difftool", "--no-prompt"]);
+    if !tool.is_empty() {
+        out.push(format!("--tool={tool}"));
+    }
+    match sides {
+        DiffSides::Unstaged => {}
+        DiffSides::Staged => out.push("--cached".into()),
+        DiffSides::Commits(from, to) => out.extend([from.clone(), to.clone()]),
+    }
+    out.extend(["--".into(), path.to_string()]);
+    out
+}
+
+/// Opens a conflicted file in an external program. git stages it once it is resolved.
+pub fn mergetool(tool: &str, path: &str) -> Vec<String> {
+    let mut out = args(&[
+        "-c",
+        "mergetool.keepBackup=false",
+        "mergetool",
+        "--no-prompt",
+    ]);
+    if !tool.is_empty() {
+        out.push(format!("--tool={tool}"));
+    }
+    out.extend(["--".into(), path.to_string()]);
+    out
+}
+
+/// Writes a commit, with its message, to a file that `git am` takes.
+pub fn save_commit_patch(oid: &str, dest: &str) -> Vec<String> {
+    let mut out = args(&["format-patch", "-1", "--binary", "--no-signature"]);
+    out.extend([format!("--output={dest}"), oid.to_string()]);
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchTarget {
+    WorkingCopy,
+    /// The working copy and the index.
+    Index,
+    /// Commits with the messages and authors in the patch.
+    Commits,
+}
+
+pub fn apply_patch(file: &str, target: PatchTarget, reverse: bool) -> Vec<String> {
+    let mut out = match target {
+        PatchTarget::WorkingCopy => args(&["apply", "--whitespace=nowarn"]),
+        PatchTarget::Index => args(&["apply", "--whitespace=nowarn", "--index"]),
+        PatchTarget::Commits => args(&["am", "--3way"]),
+    };
+    if reverse && target != PatchTarget::Commits {
+        out.push("--reverse".into());
+    }
+    out.extend(["--".into(), file.to_string()]);
+    out
+}
+
 /// Continue or abort the operation in progress (`RepoStatus::repo_state`).
 pub fn continue_or_abort(state: &str, abort: bool) -> Option<Vec<String>> {
     let cmd = match state {
@@ -329,6 +412,7 @@ pub fn continue_or_abort(state: &str, abort: bool) -> Option<Vec<String>> {
         "rebase" => "rebase",
         "cherry-pick" => "cherry-pick",
         "revert" => "revert",
+        "patch" => "am",
         _ => return None,
     };
     Some(args(&[cmd, if abort { "--abort" } else { "--continue" }]))

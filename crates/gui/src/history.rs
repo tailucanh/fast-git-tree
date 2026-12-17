@@ -2,7 +2,7 @@
 //! diff below.
 
 use crate::app::{Cx, RepoTab};
-use crate::commands::Cmd;
+use crate::commands::{Cmd, DiffTarget};
 use crate::dialogs;
 use crate::diff_view::{DiffAction, DiffMode, VirtualDiffView};
 use crate::file_tree::{self, FileItem, ListEvent, ListSelection, RowButtons, TreeState};
@@ -105,6 +105,14 @@ impl CommitPane {
         let paths = self.files.iter().map(|f| f.display_path.clone());
         self.file_sel.paths.extend(paths);
         self.rebuild();
+    }
+
+    /// The one selected file and its commit, for the external diff.
+    pub fn selected_file(&self) -> Option<(DiffTarget, String)> {
+        let oid = self.loaded_oid().filter(|oid| self.oid() == Some(*oid))?;
+        let [file] = self.selected_files().try_into().ok()?;
+        let path = self.files.get::<usize>(file)?.display_path.clone();
+        Some((DiffTarget::Commit(oid.to_string()), path))
     }
 
     fn selected_files(&self) -> Vec<usize> {
@@ -558,8 +566,11 @@ fn files(
             let found = idx.iter().filter_map(|&i| shown.get(i));
             let paths = found.map(|f| f.display_path.clone()).collect();
             let state = &snap.status.repo_state;
-            let cmd = working::file_command(cmd, paths, state, pane.oid());
-            cx.cmds.extend(cmd);
+            if let Some(oid) = pane.oid() {
+                let shown = DiffTarget::Commit(oid.to_string());
+                let cmd = working::file_command(cmd, paths, state, shown);
+                cx.cmds.extend(cmd);
+            }
         }
         _ => {}
     }

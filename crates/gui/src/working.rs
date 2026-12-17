@@ -3,7 +3,7 @@
 use crate::app::{Cx, RepoTab};
 use crate::blame::BlameTarget;
 use crate::chrome::{self, popup};
-use crate::commands::Cmd;
+use crate::commands::{Cmd, DiffTarget};
 use crate::dialogs::{self, ConfirmDialog, Dialog};
 use crate::diff_view::{DiffAction, DiffMode, VirtualDiffView};
 use crate::file_tree::{
@@ -228,7 +228,7 @@ pub fn file_command(
     cmd: FileCommand,
     paths: Vec<String>,
     state: &str,
-    rev: Option<&str>,
+    shown: DiffTarget,
 ) -> Option<Cmd> {
     let rebasing = state == "rebase";
     Some(match cmd {
@@ -237,8 +237,14 @@ pub fn file_command(
         FileCommand::Log => Cmd::Search(SearchKind::FileHistory, paths.into_iter().next()?),
         FileCommand::Blame => Cmd::Blame(BlameTarget {
             file: paths.into_iter().next()?,
-            rev: rev.map(str::to_string),
+            rev: match shown {
+                DiffTarget::Commit(oid) => Some(oid),
+                DiffTarget::Unstaged | DiffTarget::Staged => None,
+            },
         }),
+        FileCommand::ExternalDiff => Cmd::ExternalDiff(shown, paths.into_iter().next()?),
+        FileCommand::ExternalMerge => Cmd::ExternalMerge(paths.into_iter().next()?),
+        FileCommand::SavePatch => Cmd::SavePatch(paths),
         FileCommand::Ignore => Cmd::Ignore(paths),
         FileCommand::StopTracking => Cmd::StopTracking(paths),
         FileCommand::ResolveMine => chrome::resolve(&paths, Some(true), rebasing),
@@ -475,7 +481,12 @@ fn list(ui: &mut Ui, tab: &mut RepoTab, snap: &Arc<RepoSnapshot>, staged: bool, 
         Some(ListEvent::Discard(idx)) => cx.cmds.extend(confirm_discard(paths(idx))),
         Some(ListEvent::Menu(cmd, idx)) => {
             let state = &snap.status.repo_state;
-            cx.cmds.extend(file_command(cmd, paths(idx), state, None));
+            let side = if staged {
+                DiffTarget::Staged
+            } else {
+                DiffTarget::Unstaged
+            };
+            cx.cmds.extend(file_command(cmd, paths(idx), state, side));
         }
     }
 }

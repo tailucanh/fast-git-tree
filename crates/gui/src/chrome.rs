@@ -3,10 +3,10 @@
 
 use crate::app::{RepoTab, WorkspaceView};
 use crate::blame::BlameTarget;
-use crate::commands::Cmd;
+use crate::commands::{Cmd, DiffTarget};
 use crate::dialogs::{
-    BranchDialog, CloneDialog, ConfirmDialog, Dialog, MergeDialog, PullDialog, PushDialog,
-    SettingsDialog, TagDialog,
+    BranchDialog, CloneDialog, ConfirmDialog, Dialog, MergeDialog, PatchDialog, PullDialog,
+    PushDialog, SettingsDialog, TagDialog,
 };
 use crate::fonts;
 use crate::settings::Settings;
@@ -66,6 +66,7 @@ const FETCH: KeyboardShortcut = shortcut(CTRL_SHIFT, Key::F);
 const BRANCH: KeyboardShortcut = shortcut(CTRL_SHIFT, Key::B);
 const MERGE: KeyboardShortcut = shortcut(CTRL_SHIFT, Key::M);
 const TAG: KeyboardShortcut = shortcut(CTRL_SHIFT, Key::T);
+const EXTERNAL_DIFF: KeyboardShortcut = shortcut(CTRL, Key::D);
 const DISCARD: KeyboardShortcut = shortcut(CTRL_SHIFT, Key::R);
 
 impl Frame<'_> {
@@ -157,6 +158,9 @@ pub fn shortcuts(ctx: &egui::Context, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
         if pressed(&key) && (in_repo || !needs_repo) {
             cmds.push(cmd);
         }
+    }
+    if pressed(&EXTERNAL_DIFF) {
+        cmds.extend(external_diff(f));
     }
     if pressed(&CLOSE_TAB) {
         cmds.push(f.active.map_or(Cmd::CloseHome, Cmd::CloseTab));
@@ -390,6 +394,16 @@ fn menus_ui(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
             cmds.push(Cmd::Terminal);
         }
         ui.separator();
+        ui.menu_button("External Diff and Merge Tool", |ui| {
+            for (tool, label) in [("", "From git's Configuration")]
+                .into_iter()
+                .chain(ops::TOOLS)
+            {
+                if toggle(ui, f.settings.tool == tool, label) {
+                    cmds.push(Cmd::UseTool(tool));
+                }
+            }
+        });
         ui.menu_button("Check Remotes for Updates", |ui| {
             for minutes in [0, 5, 10, 30, 60] {
                 let text = match minutes {
@@ -472,6 +486,32 @@ fn repository_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     }
 }
 
+/// The external diff of the one file selected in the view shown.
+fn external_diff(f: &Frame<'_>) -> Option<Cmd> {
+    use git_core::FileChangeKind::{Conflicted, Untracked};
+    let tab = f.tab()?;
+    let (target, path) = match tab.active_view {
+        WorkspaceView::WorkingCopy => {
+            let sel = tab.working.sel.as_ref()?;
+            let target = if sel.staged {
+                DiffTarget::Staged
+            } else {
+                DiffTarget::Unstaged
+            };
+            let [path] = sel.paths().try_into().ok()?;
+            let mut unstaged = f.snap()?.status.unstaged.iter();
+            let kind = unstaged.find(|e| e.path == path).map(|e| e.kind);
+            if !sel.staged && matches!(kind, None | Some(Untracked | Conflicted)) {
+                return None;
+            }
+            (target, path)
+        }
+        WorkspaceView::History => tab.history.selected_file()?,
+        WorkspaceView::Search => tab.search.pane.selected_file()?,
+    };
+    Some(Cmd::ExternalDiff(target, path))
+}
+
 fn actions_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     let tab = f.tab();
     // Files selected in File Status.
@@ -495,6 +535,25 @@ fn actions_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     }
     if item(ui, tab.is_some(), "Open in Terminal", None) {
         cmds.push(Cmd::Terminal);
+    }
+    let target = external_diff(f);
+    if item(ui, target.is_some(), "External Diff", Some(&EXTERNAL_DIFF)) {
+        cmds.extend(target);
+    }
+    ui.separator();
+    let changed = f
+        .snap()
+        .is_some_and(|s| !(s.status.staged.is_empty() && s.status.unstaged.is_empty()));
+    let label = if any {
+        "Create Patch from Selected…"
+    } else {
+        "Create Patch…"
+    };
+    if item(ui, changed, label, None) {
+        cmds.push(Cmd::SavePatch(paths.clone()));
+    }
+    if item(ui, f.snap().is_some(), "Apply Patch…", None) {
+        cmds.push(Cmd::dialog(Dialog::Patch(PatchDialog::default())));
     }
     ui.separator();
     if item(ui, any && !staged, "Add to Index", None) {
@@ -527,6 +586,9 @@ fn actions_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     }
     ui.add_enabled_ui(conflict, |ui| {
         ui.menu_button("Resolve Conflicts", |ui| {
+            if item(ui, one, "External Merge Tool", None) {
+                cmds.push(Cmd::ExternalMerge(paths[0].clone()));
+            }
             for (text, side) in [
                 ("Resolve Using 'Mine'", Some(true)),
                 ("Resolve Using 'Theirs'", Some(false)),

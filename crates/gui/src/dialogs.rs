@@ -12,7 +12,7 @@ use crate::system;
 use crate::theme::AppPalette;
 use egui::{Align, Color32, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
 use git_core::ops::{
-    self, FetchOptions, MergeOptions, PushBranch, ResetMode, StashOptions, TagOptions,
+    self, FetchOptions, MergeOptions, PatchTarget, PushBranch, ResetMode, StashOptions, TagOptions,
 };
 use git_core::{CommitEntry, RefKind, RefLabel, RepoSnapshot};
 use std::collections::{BTreeSet, HashMap};
@@ -35,6 +35,25 @@ pub enum Dialog {
     Flow(FlowDialog),
     Clone(CloneDialog),
     Rebase(RebaseDialog),
+    Patch(PatchDialog),
+}
+
+/// Apply Patch.
+#[derive(Debug, Clone)]
+pub struct PatchDialog {
+    file: String,
+    target: PatchTarget,
+    reverse: bool,
+}
+
+impl Default for PatchDialog {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            target: PatchTarget::WorkingCopy,
+            reverse: false,
+        }
+    }
 }
 
 pub enum Outcome {
@@ -564,6 +583,14 @@ pub fn commit_menu(ui: &mut Ui, c: &CommitEntry, snap: &RepoSnapshot, cmds: &mut
             ops::cherry_pick(&c.oid, is_merge),
         ))
     });
+    if !is_merge {
+        entry(ui, "Create Patch…", &|| {
+            Some(Cmd::SaveCommitPatch {
+                oid: c.oid.clone(),
+                summary: c.summary.clone(),
+            })
+        });
+    }
     ui.separator();
     entry(ui, "Copy SHA-1 to Clipboard", &|| {
         Some(Cmd::Copy(c.oid.clone()))
@@ -865,6 +892,9 @@ pub fn show(
                 ui.checkbox(&mut o.all, "All (untracked and ignored files too)");
             });
             finish(ui, "OK", Some(Cmd::git("Stashing", ops::stash(o))))
+        }),
+        Dialog::Patch(d) => sheet(ctx, p, top, 560.0, "Apply Patch", cancel, |ui| {
+            patch_ui(ui, d, fresh)
         }),
         Dialog::Tag(d) => sheet(ctx, p, top, 600.0, "Tag", cancel, |ui| {
             tag_ui(ui, p, d, snap, fresh)
@@ -1493,6 +1523,45 @@ fn flow_ui(ui: &mut Ui, d: &mut FlowDialog, snap: &RepoSnapshot, fresh: bool) ->
         Cmd::git("Starting git-flow branch", args.map(String::from).to_vec())
     });
     finish(ui, "Start", cmd)
+}
+
+fn patch_ui(ui: &mut Ui, d: &mut PatchDialog, fresh: bool) -> Option<Outcome> {
+    let w = 80.0;
+    field(ui, "Patch File:", w, |ui| {
+        if ui.button("Browse").clicked() {
+            let dialog = rfd::FileDialog::new().add_filter("Patches", &["patch", "diff", "mbox"]);
+            if let Some(file) = dialog.add_filter("All files", &["*"]).pick_file() {
+                d.file = file.display().to_string();
+            }
+        }
+        text(ui, &mut d.file, fresh);
+    });
+    for (k, (target, label)) in [
+        (PatchTarget::WorkingCopy, "Change the working copy"),
+        (PatchTarget::Index, "Change the working copy and stage"),
+        (
+            PatchTarget::Commits,
+            "Create the commits in the patch (git am)",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        field(ui, if k == 0 { "Apply as:" } else { "" }, w, |ui| {
+            ui.radio_value(&mut d.target, target, label);
+        });
+    }
+    field(ui, "", w, |ui| {
+        ui.add_enabled_ui(d.target != PatchTarget::Commits, |ui| {
+            ui.checkbox(&mut d.reverse, "Undo the patch instead");
+        });
+    });
+    let file = d.file.trim();
+    let cmd = std::path::Path::new(file).is_file().then(|| {
+        let args = ops::apply_patch(file, d.target, d.reverse);
+        Cmd::git("Applying patch", args)
+    });
+    finish(ui, "Apply", cmd)
 }
 
 fn clone_ui(ui: &mut Ui, d: &mut CloneDialog, fresh: bool) -> Option<Outcome> {

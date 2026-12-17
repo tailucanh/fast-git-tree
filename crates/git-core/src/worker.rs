@@ -96,6 +96,11 @@ pub enum MutationAction {
         pop: bool,
     },
     StashDrop(usize),
+    /// See `GitEngine::save_working_patch`.
+    SavePatch {
+        paths: Vec<String>,
+        dest: PathBuf,
+    },
     GitCli(Vec<String>),
     /// Several `git` commands, in order, up to the first that fails.
     GitCliSeq(Vec<Vec<String>>),
@@ -117,6 +122,7 @@ impl MutationAction {
             self,
             Self::GitCli(_)
                 | Self::GitCliSeq(_)
+                | Self::SavePatch { .. }
                 | Self::Commit { .. }
                 | Self::InteractiveRebase { .. }
         )
@@ -642,6 +648,10 @@ fn execute_mutation(
         MutationAction::StashDrop(index) => {
             GitEngine::stash_drop(repo_path, index)?;
             format!("Dropped stash@{{{index}}}")
+        }
+        MutationAction::SavePatch { paths, dest } => {
+            GitEngine::save_working_patch(repo_path, &paths, &dest, cancel)?;
+            format!("Saved {}", dest.display())
         }
         MutationAction::GitCli(args) => run_args(repo_path, &args, cancel, sink)?,
         MutationAction::GitCliSeq(commands) => run_all(repo_path, &commands, cancel, sink)?,

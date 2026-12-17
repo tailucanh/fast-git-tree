@@ -3,7 +3,7 @@
 
 use crate::blame::{self, BlameView};
 use crate::chrome::{self, TabStrip};
-use crate::commands::Cmd;
+use crate::commands::{Cmd, DiffTarget};
 use crate::dialogs::{self, Dialog, FlowDialog, Outcome, sheet};
 use crate::history::{self, CommitPane, HistoryBar, SearchState};
 use crate::home::{self, HomeAction, HomePage};
@@ -18,11 +18,12 @@ use crate::toolbar;
 use crate::widgets;
 use crate::working::{self, Composer, WorkingPane};
 use chrono::Local;
-use crossbeam_channel::{Receiver, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::{Align, Layout, RichText, ScrollArea, Vec2};
+use git_core::ops::{self, DiffSides};
 use git_core::{
-    COMMITTED_THEN_FAILED, CancelSource, GitCoreError, GitEngine, LogQuery, LogScope, OutputSink,
-    RepoSnapshot, RepoWatcher, RepoWorker, WatchEvent, WorkerResponse,
+    COMMITTED_THEN_FAILED, CancelSource, GitCoreError, GitEngine, LogQuery, LogScope,
+    MutationAction, OutputSink, RepoSnapshot, RepoWatcher, RepoWorker, WatchEvent, WorkerResponse,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -245,6 +246,8 @@ impl RepoTab {
     }
 }
 
+type ToolError = (PathBuf, &'static str, String);
+
 /// A clone running on its own thread.
 struct CloneJob {
     dest: PathBuf,
@@ -271,6 +274,8 @@ pub struct FastGitTreeApp {
     /// Error not tied to a repository.
     failed: Option<(String, String)>,
     clone_job: Option<CloneJob>,
+    /// External programs that could not be used: repository, what was tried, why not.
+    tool_errors: (Sender<ToolError>, Receiver<ToolError>),
     /// When the remotes are checked next, and whether a check is running.
     next_fetch: Instant,
     fetching: bool,
@@ -329,6 +334,7 @@ impl FastGitTreeApp {
             dialog_fresh: false,
             failed: None,
             clone_job: None,
+            tool_errors: unbounded(),
             next_fetch: Instant::now() + FIRST_FETCH,
             fetching: false,
             cmds: Vec::new(),
@@ -508,6 +514,12 @@ impl FastGitTreeApp {
                 tab.load(&self.worker, &self.settings);
             } else {
                 tab.needs_refresh = true;
+            }
+        }
+
+        for (repo, what, error) in self.tool_errors.1.try_iter() {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.repo_path == repo) {
+                tab.failed = Some((what.to_string(), error));
             }
         }
 
@@ -778,6 +790,7 @@ impl FastGitTreeApp {
                 self.settings.auto_fetch = minutes;
                 self.next_fetch = Instant::now();
             }
+            Cmd::UseTool(tool) => self.settings.tool = tool,
             Cmd::CancelGit => self.worker.cancel_mutations(),
             Cmd::Refresh => {
                 if self.showing_home() {
@@ -803,8 +816,62 @@ impl FastGitTreeApp {
                     tab.search.pane.resort(sort);
                 }
             }
+            Cmd::ExternalDiff(target, path) => self.external_diff(target, &path, ctx),
+            Cmd::ExternalMerge(path) => {
+                let args = ops::mergetool(self.settings.tool, &path);
+                self.start_tool("External Merge Tool", "merge.tool", args, ctx);
+            }
             other => self.run_in_repo(other),
         }
+    }
+
+    fn external_diff(&mut self, target: DiffTarget, path: &str, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let sides = match target {
+            DiffTarget::Unstaged => Ok(DiffSides::Unstaged),
+            DiffTarget::Staged => Ok(DiffSides::Staged),
+            DiffTarget::Commit(oid) => {
+                GitEngine::diff_base(&tab.repo_path, &oid).map(|base| DiffSides::Commits(base, oid))
+            }
+        };
+        match sides {
+            Ok(sides) => {
+                let args = ops::difftool(self.settings.tool, &sides, path);
+                self.start_tool("External Diff", "diff.tool", args, ctx);
+            }
+            Err(e) => tab.failed = Some(("External Diff".into(), e.to_string())),
+        }
+    }
+
+    /// Runs a program the user works in; `git` waits for it on a thread of its own. `key` names
+    /// git's setting for it, used when none is chosen here.
+    fn start_tool(
+        &mut self,
+        what: &'static str,
+        key: &'static str,
+        args: Vec<String>,
+        ctx: &egui::Context,
+    ) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let repo = tab.repo_path.clone();
+        if self.settings.tool.is_empty() && GitEngine::config_values(&repo, &[key]).is_empty() {
+            let text = "No program is chosen yet: pick one in Tools > External Diff and Merge \
+                        Tool, or set diff.tool and merge.tool in git's configuration.";
+            tab.failed = Some((what.into(), text.into()));
+            return;
+        }
+        let (errors, ctx) = (self.tool_errors.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if let Err(e) = GitEngine::run_git_cli(&repo, &args) {
+                let _ = errors.send((repo, what, e.to_string()));
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Commands about the repository shown.
@@ -937,6 +1004,31 @@ impl FastGitTreeApp {
                 };
                 if let Err(e) = result {
                     tab.failed = Some(("Remote".into(), e));
+                }
+            }
+            Cmd::SavePatch(mut paths) => {
+                let Some(snap) = &tab.snapshot else { return };
+                let status = &snap.status;
+                let changes = || status.staged.iter().chain(&status.unstaged);
+                if paths.is_empty() {
+                    paths = changes().map(|e| e.path.clone()).collect();
+                }
+                // The other half of a rename.
+                let moved = changes().filter(|e| paths.contains(&e.path));
+                let moved: Vec<String> = moved.filter_map(|e| e.old_path.clone()).collect();
+                paths.extend(moved);
+                paths.sort();
+                paths.dedup();
+                let name = repo.file_name().unwrap_or_default().to_string_lossy();
+                if let Some(dest) = ask_patch_file(&format!("{name} changes")) {
+                    let action = MutationAction::SavePatch { paths, dest };
+                    self.cmds.push(Cmd::Git("Creating patch".into(), action));
+                }
+            }
+            Cmd::SaveCommitPatch { oid, summary } => {
+                if let Some(dest) = ask_patch_file(&summary) {
+                    let args = ops::save_commit_patch(&oid, &dest.display().to_string());
+                    self.cmds.push(Cmd::git("Creating patch", args));
                 }
             }
             Cmd::StopTracking(paths) => {
@@ -1443,6 +1535,25 @@ fn progress_output(ui: &mut egui::Ui, p: &AppPalette, output: &Output, full: boo
     });
 }
 
+/// Asks where to save a patch; `title` becomes the suggested file name.
+fn ask_patch_file(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Patch", &["patch"])
+        .set_file_name(patch_file_name(title))
+        .save_file()
+}
+
+/// `title` without what file names cannot have.
+fn patch_file_name(title: &str) -> String {
+    let safe = |c: char| if c.is_alphanumeric() { c } else { '-' };
+    let name: String = title.chars().take(60).map(safe).collect();
+    let words: Vec<&str> = name.split('-').filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return "changes.patch".into();
+    }
+    format!("{}.patch", words.join("-"))
+}
+
 /// Adds files to `.gitignore`, each as an exact path from the repository's root.
 fn add_to_gitignore(file: &Path, paths: &[String]) -> std::io::Result<()> {
     let old = match std::fs::read_to_string(file) {
@@ -1593,6 +1704,13 @@ mod tests {
             out.push(format!("line {i}"));
         }
         assert_eq!(out.0.len(), Output::LINES);
+    }
+
+    #[test]
+    fn patch_names_are_file_names() {
+        let name = patch_file_name;
+        assert_eq!(name("Sửa lỗi: a/b \\ c?"), "Sửa-lỗi-a-b-c.patch");
+        assert_eq!(name("../.."), "changes.patch");
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub struct Settings {
     pub auto_fetch: u32,
     /// The progress sheet shows everything git prints.
     pub full_output: bool,
+    /// External program that compares and merges files (`ops::TOOLS`); empty: git's setting.
+    pub tool: &'static str,
 }
 
 impl Default for Settings {
@@ -80,6 +82,7 @@ impl Default for Settings {
             maximized: false,
             auto_fetch: 10,
             full_output: false,
+            tool: "",
         }
     }
 }
@@ -102,6 +105,10 @@ impl Settings {
                 "tag_labels" => s.tag_labels = on,
                 "maximized" => s.maximized = on,
                 "full_output" => s.full_output = on,
+                "tool" => {
+                    let known = git_core::ops::TOOLS.iter().find(|(name, _)| *name == value);
+                    s.tool = known.map_or("", |(name, _)| name);
+                }
                 _ => {}
             }
             let Some(n) = number() else { continue };
@@ -159,6 +166,7 @@ impl Settings {
             format!("maximized={}", bit(self.maximized)),
             format!("full_output={}", bit(self.full_output)),
             format!("auto_fetch={}", self.auto_fetch),
+            format!("tool={}", self.tool),
             format!("column.date={}", self.columns.date),
             format!("column.author={}", self.columns.author),
             format!("column.commit={}", self.columns.commit),

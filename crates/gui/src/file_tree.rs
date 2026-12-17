@@ -291,6 +291,9 @@ pub enum FileCommand {
     ShowInExplorer,
     Log,
     Blame,
+    ExternalDiff,
+    ExternalMerge,
+    SavePatch,
     Ignore,
     StopTracking,
     ResolveMine,
@@ -500,8 +503,14 @@ pub fn show_list(
                             };
                             command(ui, "Open", FileCommand::Open);
                             command(ui, "Show in Explorer", FileCommand::ShowInExplorer);
+                            let kind = items.get(*idx).map(|i| i.kind);
+                            let conflicted = kind == Some(FileChangeKind::Conflicted);
+                            if !conflicted && kind != Some(FileChangeKind::Untracked) {
+                                command(ui, "External Diff", FileCommand::ExternalDiff);
+                            }
                             ui.separator();
-                            if items.get(*idx).map(|i| i.kind) == Some(FileChangeKind::Conflicted) {
+                            if conflicted {
+                                command(ui, "External Merge Tool", FileCommand::ExternalMerge);
                                 command(ui, "Resolve Using 'Mine'", FileCommand::ResolveMine);
                                 command(ui, "Resolve Using 'Theirs'", FileCommand::ResolveTheirs);
                                 command(ui, "Mark Resolved", FileCommand::MarkResolved);
@@ -510,6 +519,9 @@ pub fn show_list(
                             if matches!(buttons, RowButtons::StageDiscard) {
                                 command(ui, "Ignore…", FileCommand::Ignore);
                                 command(ui, "Stop Tracking", FileCommand::StopTracking);
+                            }
+                            if !matches!(buttons, RowButtons::None) && !conflicted {
+                                command(ui, "Create Patch…", FileCommand::SavePatch);
                             }
                             command(ui, "Log Selected…", FileCommand::Log);
                             command(ui, "Blame Selected…", FileCommand::Blame);
