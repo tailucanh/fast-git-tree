@@ -472,7 +472,10 @@ impl FastGitTreeApp {
             .clone_job
             .as_ref()
             .and_then(|job| job.rx.try_recv().ok());
-        if let (Some(result), Some(job)) = (finished, self.clone_job.take_if(|_| true)) {
+        // Only a finished job may be taken: a tuple pattern would take it on every frame.
+        if let Some(result) = finished
+            && let Some(job) = self.clone_job.take()
+        {
             match result {
                 Ok(_) => self.open_repo_path(&job.dest),
                 Err(GitCoreError::Cancelled) => self.log_activity("Clone cancelled"),
