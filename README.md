@@ -1,12 +1,14 @@
 # FastGitTree
 
-Git client desktop viết bằng Rust thuần (clean-room), mục tiêu mượt 60–120 fps.
+Git client desktop viết bằng Rust thuần (clean-room), bố cục và thao tác theo SourceTree cho Windows, mục tiêu mượt 60–120 fps.
+
+Dự án không liên quan tới Atlassian: toàn bộ code và icon là của dự án này, không chứa code hay hình ảnh của SourceTree.
 
 ## Kiến trúc
 
 | Crate | Vai trò |
 |---|---|
-| `crates/git-core` | Thư viện + CLI `git-core`. Đọc status/log/refs/stash/diff **trong tiến trình** qua libgit2 (`git2`, vendored), không spawn `git.exe` cho thao tác đọc. Chỉ fetch/pull/push (và push sau commit) gọi `git.exe`. |
+| `crates/git-core` | Thư viện + CLI `git-core`. Đọc status/log/refs/stash/diff **trong tiến trình** qua libgit2 (`git2`, vendored), gần như không spawn `git.exe` để đọc (ngoại lệ: tìm commit ở trang Search). Stage/unstage/discard cũng chạy trong tiến trình. Commit, branch, merge, rebase, tag, stash, reset, fetch/pull/push gọi `git.exe`, nên hook, ký commit và credential helper chạy như trên dòng lệnh. |
 | `crates/gui` | App `fast-git-tree` (egui/eframe): commit log ảo hoá + graph vẽ bằng painter (chỉ các dòng trong viewport), diff viewer ảo hoá có stage/unstage/discard từng hunk hoặc từng dòng. Font kiểu SourceTree: Segoe UI cho giao diện, Consolas cho code (đọc từ `%WINDIR%\Fonts`, thiếu thì dùng font mặc định của egui). |
 
 Các module trong `git-core`:
@@ -16,6 +18,7 @@ Các module trong `git-core`:
 - `watcher.rs`: `notify`, debounce 220 ms + trần `max_delay` (5× debounce) để build chạy liên tục vẫn refresh; bỏ qua `*.lock`, `.git/objects`, `.git/logs` và mọi path bị `.gitignore` loại trừ. GUI chỉ refresh tab đang active; tab nền được đánh dấu và refresh khi mở lại.
 - `graph.rs`: chia làn; làn không dịch chuyển giữa các dòng nên đáy dòng N luôn khớp đỉnh dòng N+1 (có test bất biến trên DAG ngẫu nhiên).
 - `repo.rs`: `GitEngine` (đọc + ghi qua libgit2, đảo patch để unstage/discard hunk).
+- `ops.rs`: dựng tham số `git` cho từng hộp thoại (merge, pull, push, fetch, stash, tag, branch, reset, cherry-pick, revert, giải xung đột, Git-flow). Chỉ dựng lệnh, không chạy, nên test được từng lệnh.
 - `partial.rs`: dựng patch chỉ gồm các dòng được chọn trong một hunk (giống `git add -p`): dòng `-` không chọn thành context, dòng `+` không chọn bị bỏ; khi unstage/discard thì làm ngược lại rồi đảo patch. Trong một khối thay đổi, dòng xoá thứ i đi cặp với dòng thêm thứ i để giữ đúng thứ tự dòng. Diff của commit tải trước tối đa `COMMIT_LINE_BUDGET` (30.000 dòng); file vượt ngân sách được liệt kê với `omitted = true` và tải riêng khi người dùng mở.
 - `syntax.rs`: tô màu cú pháp cho 24 ngôn ngữ (Rust, C/C++, C#, Java, Kotlin/Gradle, Go, JS/TS, Python, Ruby, PHP, Shell, PowerShell, SQL, Lua, YAML, TOML/INI, JSON, HTML/XML, CSS, Dart, Swift, Markdown). Lexer theo bảng, không regex, ~124 MB/s; chạy ở luồng read cùng lúc parse diff, nhớ trạng thái comment khối/chuỗi nhiều dòng riêng cho phía cũ và phía mới.
 
@@ -33,6 +36,11 @@ target/release/fast-git-tree [đường-dẫn-repo ...]      # GUI
 target/release/git-core snapshot --repo . --limit 200   # CLI, in JSON
 ```
 
+### Kiểm tra giao diện khi phát triển
+
+- `FGT_CONFIG_DIR=<thư mục>`: dùng thư mục cấu hình khác, không đụng tới cấu hình thật.
+- `cargo build --release --features ui-script` rồi chạy với `FGT_SCRIPT=<file>`: app tự click/gõ theo file và lưu ảnh màn hình (cú pháp ở đầu `crates/gui/src/script.rs`). Feature này tắt mặc định.
+
 ## Gate (theo chuẩn rust-anything)
 
 ```bash
@@ -45,9 +53,11 @@ Workspace đặt `unsafe_code = "forbid"`. Không dùng `todo!`/`unimplemented!`
 
 `crates/git-core/tests/spec_vs_git.rs` là spec check: dựng repo thật bằng `git.exe` (merge, tag annotated, remote ahead/behind, rename, xoá, untracked, tên file tiếng Việt có dấu cách) rồi đối chiếu log/parents, refs, ahead/behind, status (`--porcelain=v1 -z`), numstat từng commit (`-M`) và diff working tree với output của `git`.
 
+`crates/git-core/tests/ops_vs_git.rs` chạy các lệnh của từng hộp thoại trên repo thật (có remote bare) rồi kiểm tra lại kết quả bằng `git`.
+
 ## Hiệu năng
 
-Diff viewer (`crates/gui/src/diff_view.rs`) chỉ làm việc với các dòng đang hiện: mỗi dòng là một galley dựng một lần rồi cache, vẽ thẳng bằng painter, dữ liệu dùng chung qua `Arc` (không sao chép). Mọi danh sách (commit log, file của commit, staged/unstaged) đều ảo hoá. Thanh trên hiển thị `UI x.x ms` (thời gian CPU của code giao diện mỗi frame).
+Diff viewer (`crates/gui/src/diff_view.rs`) chỉ làm việc với các dòng đang hiện: mỗi dòng là một galley dựng một lần rồi cache, vẽ thẳng bằng painter, dữ liệu dùng chung qua `Arc` (không sao chép). Mọi danh sách (commit log, file của commit, staged/unstaged) đều ảo hoá.
 
 Benchmark tự cuộn diff 3 dòng/frame trong 900 frame rồi ghi số liệu ra file:
 
@@ -59,8 +69,25 @@ Kết quả trên repo jadx (bản release, Windows 10):
 
 | Commit | Dòng diff | File | UI code trung bình / tệ nhất | Frame trung bình / tệ nhất | Frame > 25 ms |
 |---|---|---|---|---|---|
-| `0bda61a` | 21.479 | 3 | 0,27 / 1,27 ms | 1,01 / 2,42 ms | 0 |
-| `be8b962` | 15.975 | 184 | 0,32 / 0,83 ms | 1,13 / 3,28 ms | 0 |
+| `0bda61a` | 21.479 | 3 | 0,20 / 0,45 ms | 0,92 / 2,35 ms | 0 |
+| `be8b962` | 15.975 | 184 | 0,24 / 0,63 ms | 1,11 / 2,75 ms | 0 |
+
+## Giao diện
+
+- Cửa sổ tự vẽ: thanh tiêu đề xanh chứa menu (File, Edit, View, Repository, Actions, Tools, Help), dãy tab repo có số commit ahead/behind, toolbar (Commit, Pull, Push, Fetch, Branch, Merge, Stash, Discard, Tag, Git-flow, Remote, Terminal, Explorer, Settings). Có giao diện sáng và tối.
+- **File Status**: Staged / Unstaged, diff theo hunk hoặc theo dòng, ô commit có Amend, push ngay sau commit, bỏ qua hook, sign-off và message cũ.
+- **History**: bảng Graph | Description | Date | Author | Commit (kéo đổi cỡ cột), lọc theo nhánh và tác giả, **Jump to** nhánh/tag/SHA. Chọn dòng *Uncommitted changes* để stage ngay tại đó. Chuột phải một commit: checkout, merge, rebase, tag, branch, reset, revert, cherry-pick, copy SHA.
+- **Search**: tìm theo message, nội dung thay đổi, tác giả hoặc đường dẫn file.
+- Sidebar: Branches, Tags, Remotes, Stashes, đều có menu chuột phải.
+- Khi merge/rebase/cherry-pick/revert dở dang, một thanh hiện số xung đột cùng nút Continue / Abort. Chuột phải file xung đột: dùng bản "Mine", bản "Theirs", hoặc đánh dấu đã giải. Discard từ chối file đang xung đột để không mất phần đang sửa.
+
+| Phím | Việc | Phím | Việc |
+|---|---|---|---|
+| Ctrl+1 / 2 / 3 | File Status / History / Search | Ctrl+Shift+C | Commit |
+| Ctrl+T, Ctrl+W | Mở / đóng tab | Ctrl+Shift+P / L / F | Push / Pull / Fetch |
+| Ctrl+Tab, Ctrl+Shift+Tab | Tab kế / trước | Ctrl+Shift+B / M / T | Branch / Merge / Tag |
+| Ctrl+N, Ctrl+O | Clone / mở repo | Ctrl+Shift+S / R | Stash / Discard |
+| F5 | Refresh | Ctrl+Enter | Commit (trong ô message) |
 
 ## Tab và danh sách repo
 
@@ -70,7 +97,7 @@ Kết quả trên repo jadx (bản release, Windows 10):
 
 ## Bố cục
 
-- Mọi chỗ chia khung đều kéo được (giống SourceTree): sidebar, commit log / phần xem commit, danh sách file / diff, Staged / Unstaged, danh sách file / ô commit message. Kích thước được giữ trong lúc app chạy, chưa lưu khi tắt app.
+- Mọi chỗ chia khung đều kéo được (giống SourceTree): sidebar, commit log / phần xem commit, danh sách file / diff, Staged / Unstaged, danh sách file / ô commit message. Kích thước khung, cỡ cột, cỡ cửa sổ, giao diện sáng/tối và kiểu danh sách được lưu ở `%APPDATA%\FastGitTree\settings.txt`.
 - Danh sách file (Staged, Unstaged, Changed Files của commit) có hai chế độ **List** (đường dẫn đầy đủ) và **Tree** (theo thư mục). Ở chế độ Tree, click thư mục để gập/mở; thư mục chỉ chứa một thư mục con được gộp thành một dòng (`src/app/ui`); nút **+** / **−** trên thư mục stage/unstage mọi file bên trong.
 - Chọn nhiều file như SourceTree: click chọn một file, **Shift+click** chọn các file đang hiện giữa file click trước và file này, **Ctrl+click** thêm/bỏ một file. Diff hiện tất cả file đang chọn (nhiều file thì tải tối đa 30.000 dòng, file vượt có nút "Load diff"). Nút **+** / **−** / **↺** trên một file đang chọn, và menu chuột phải (Stage / Unstage / Discard / Copy paths), áp dụng cho cả vùng chọn; Discard nhiều file hỏi xác nhận kèm danh sách. Nút **Stage Selected** / **Unstage Selected** cạnh Stage All / Unstage All stage/unstage các file đang chọn (sáng lên khi danh sách đó có file được chọn).
 - Danh sách file và commit log chỉ vẽ các dòng đang thấy; cây thư mục chỉ dựng lại khi danh sách file đổi hoặc khi gập/mở thư mục.
@@ -85,7 +112,6 @@ Trong **File Status**, chọn một file rồi trong diff:
 
 ## Còn lại / gợi ý bước sau
 
-- Diff viewer: chưa có chế độ side-by-side, chưa tìm kiếm trong diff. Vùng chọn dòng chỉ nằm trong một hunk; Discard dòng/hunk chưa hỏi xác nhận.
-- Chưa có: merge/rebase/cherry-pick, giải xung đột, blame, tạo tracking branch khi checkout nhánh remote (hiện checkout nhánh remote sẽ ra detached HEAD), LFS.
+- Chưa có so với SourceTree: blame, interactive rebase, Git LFS, subtree, custom actions, bookmarks sidebar, tạo/áp dụng patch, archive, external diff/merge tool, tạo pull request, tự fetch theo chu kỳ, ảnh Gravatar, hiện output của `git` trong lúc lệnh chạy.
+- Diff viewer: chưa có chế độ side-by-side, chưa tìm kiếm trong diff. Vùng chọn dòng chỉ nằm trong một hunk.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms); có thể cache theo repo trong luồng read nếu cần nhanh hơn nữa.
-- Theme, cách hiển thị danh sách (List/Tree) và kích thước các khung chưa được lưu khi tắt app.

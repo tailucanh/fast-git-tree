@@ -11,12 +11,12 @@
 
 use crate::cancel::{CancelSource, CancelToken};
 use crate::error::GitCoreError;
-use crate::models::{DiffFile, RepoSnapshot};
+use crate::models::{CommitEntry, DiffFile, LogQuery, RepoSnapshot, SearchKind};
 use crate::repo::GitEngine;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
 
@@ -25,8 +25,7 @@ pub enum WorkerRequest {
     LoadSnapshot {
         token: CancelToken,
         repo_path: PathBuf,
-        commit_limit: usize,
-        branch_filter: Option<String>,
+        query: LogQuery,
     },
     LoadWorkingDiff {
         token: CancelToken,
@@ -69,8 +68,16 @@ pub enum MutationAction {
     },
     Commit {
         message: String,
-        amend: bool,
-        push_after: bool,
+        /// Extra `git commit` options (`--amend`, `--no-verify`…).
+        flags: Vec<String>,
+        /// `git` commands to run once the commit is made (push).
+        then: Vec<Vec<String>>,
+    },
+    /// Undo one hunk of a commit in the working tree.
+    ReverseHunk {
+        commit_oid: String,
+        file: String,
+        header: String,
     },
     Checkout(String),
     CreateBranch {
@@ -88,18 +95,19 @@ pub enum MutationAction {
     },
     StashDrop(usize),
     GitCli(Vec<String>),
+    /// Several `git` commands, in order, up to the first that fails.
+    GitCliSeq(Vec<Vec<String>>),
 }
+
+/// Start of the error when a commit was made but a command after it failed.
+pub const COMMITTED_THEN_FAILED: &str = "Committed, but";
 
 impl MutationAction {
     /// True for actions that spawn `git.exe` and may run for a long time (network, hooks).
     pub fn is_remote(&self) -> bool {
         matches!(
             self,
-            Self::GitCli(_)
-                | Self::Commit {
-                    push_after: true,
-                    ..
-                }
+            Self::GitCli(_) | Self::GitCliSeq(_) | Self::Commit { .. }
         )
     }
 }
@@ -136,6 +144,11 @@ pub enum WorkerResponse {
         elapsed_ms: u128,
         result: crate::error::Result<Vec<DiffFile>>,
     },
+    SearchFinished {
+        gen_id: u64,
+        repo_path: PathBuf,
+        result: crate::error::Result<Vec<CommitEntry>>,
+    },
     MutationFinished {
         label: String,
         repo_path: PathBuf,
@@ -145,16 +158,22 @@ pub enum WorkerResponse {
     },
 }
 
+/// Most commits one search lists.
+const SEARCH_LIMIT: usize = 1_000;
+
 /// Supersession is per repository: a request for one tab never cancels another tab's work.
 #[derive(Debug, Clone, Default)]
 struct RepoSources {
     snapshots: CancelSource,
     diffs: CancelSource,
+    searches: CancelSource,
 }
 
 pub struct RepoWorker {
     read_tx: Sender<WorkerRequest>,
     write_tx: Sender<MutationRequest>,
+    res_tx: Sender<WorkerResponse>,
+    wake: Arc<dyn Fn() + Send + Sync>,
     pub rx: Receiver<WorkerResponse>,
     sources: Mutex<HashMap<PathBuf, RepoSources>>,
     mutations: CancelSource,
@@ -168,17 +187,21 @@ impl RepoWorker {
 
         let read_res = res_tx.clone();
         let read_wake = on_wake.clone();
+        let write_res = res_tx.clone();
+        let wake = Arc::new(on_wake.clone());
         thread::Builder::new()
             .name("fast-git-read".to_string())
             .spawn(move || read_loop(&read_rx, &read_res, &read_wake))?;
 
         thread::Builder::new()
             .name("fast-git-write".to_string())
-            .spawn(move || write_loop(&write_rx, &res_tx, &on_wake))?;
+            .spawn(move || write_loop(&write_rx, &write_res, &on_wake))?;
 
         Ok(Self {
             read_tx,
             write_tx,
+            res_tx,
+            wake,
             rx: res_rx,
             sources: Mutex::new(HashMap::new()),
             mutations: CancelSource::new(),
@@ -204,24 +227,19 @@ impl RepoWorker {
         {
             src.snapshots.cancel_all();
             src.diffs.cancel_all();
+            src.searches.cancel_all();
         }
     }
 
     /// Supersedes every older snapshot request of this repository; returns the id the response
     /// will carry.
-    pub fn request_snapshot(
-        &self,
-        repo_path: PathBuf,
-        commit_limit: usize,
-        branch_filter: Option<String>,
-    ) -> u64 {
+    pub fn request_snapshot(&self, repo_path: PathBuf, query: LogQuery) -> u64 {
         let token = self.sources_for(&repo_path).snapshots.supersede();
         let gen_id = token.id();
         let _ = self.read_tx.send(WorkerRequest::LoadSnapshot {
             token,
             repo_path,
-            commit_limit,
-            branch_filter,
+            query,
         });
         gen_id
     }
@@ -276,6 +294,27 @@ impl RepoWorker {
         gen_id
     }
 
+    /// Searches the history on its own thread (it can take long, and must not hold up the
+    /// snapshots); a newer search of the same repository stops it.
+    pub fn request_search(&self, repo_path: PathBuf, kind: SearchKind, query: String) -> u64 {
+        let token = self.sources_for(&repo_path).searches.supersede();
+        let gen_id = token.id();
+        let tx = self.res_tx.clone();
+        let wake = Arc::clone(&self.wake);
+        thread::spawn(move || {
+            let result = GitEngine::search_commits(&repo_path, kind, &query, SEARCH_LIMIT, &token);
+            if !token.is_cancelled() {
+                let _ = tx.send(WorkerResponse::SearchFinished {
+                    gen_id,
+                    repo_path,
+                    result,
+                });
+                wake();
+            }
+        });
+        gen_id
+    }
+
     /// Queues a mutation. Mutations run in order; none is superseded by a newer one.
     pub fn run_mutation(
         &self,
@@ -304,15 +343,12 @@ fn read_loop(rx: &Receiver<WorkerRequest>, tx: &Sender<WorkerResponse>, on_wake:
             WorkerRequest::LoadSnapshot {
                 token,
                 repo_path,
-                commit_limit,
-                branch_filter,
+                query,
             } => {
                 if token.is_cancelled() {
                     continue;
                 }
-                let result =
-                    GitEngine::load_snapshot(&repo_path, commit_limit, branch_filter.as_deref())
-                        .map(Box::new);
+                let result = GitEngine::load_snapshot(&repo_path, &query).map(Box::new);
                 if token.is_cancelled() {
                     continue;
                 }
@@ -478,25 +514,19 @@ fn execute_mutation(
         }
         MutationAction::Commit {
             message,
-            amend,
-            push_after,
+            flags,
+            then,
         } => {
-            let oid = GitEngine::commit(repo_path, &message, amend)?;
-            let short: String = oid.chars().take(7).collect();
-            if push_after {
-                match GitEngine::run_git_cli_cancellable(repo_path, &["push"], cancel) {
-                    Ok(push_out) => format!("Committed {short} & pushed:\n{push_out}"),
-                    Err(GitCoreError::Cancelled) => {
-                        format!("Committed {short}; push cancelled")
-                    }
-                    Err(e) => {
-                        return Err(GitCoreError::InvalidArgument(format!(
-                            "Committed {short}, push failed: {e}"
-                        )));
-                    }
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            let out = GitEngine::commit_cli(repo_path, &message, &flags, cancel)?;
+            match run_all(repo_path, &then, cancel) {
+                Ok(more) if more.is_empty() => out,
+                Ok(more) => format!("{out}\n{more}"),
+                Err(e) => {
+                    return Err(GitCoreError::InvalidArgument(format!(
+                        "{COMMITTED_THEN_FAILED} the next step failed: {e}"
+                    )));
                 }
-            } else {
-                format!("Created commit {short}")
             }
         }
         MutationAction::Checkout(r) => {
@@ -530,11 +560,41 @@ fn execute_mutation(
             GitEngine::stash_drop(repo_path, index)?;
             format!("Dropped stash@{{{index}}}")
         }
-        MutationAction::GitCli(args) => {
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            GitEngine::run_git_cli_cancellable(repo_path, &refs, cancel)?
+        MutationAction::GitCli(args) => run_args(repo_path, &args, cancel)?,
+        MutationAction::GitCliSeq(commands) => run_all(repo_path, &commands, cancel)?,
+        MutationAction::ReverseHunk {
+            commit_oid,
+            file,
+            header,
+        } => {
+            GitEngine::reverse_commit_hunk(repo_path, &commit_oid, &file, &header)?;
+            format!("Reversed a hunk of {file}")
         }
     })
+}
+
+fn run_args(
+    repo_path: &Path,
+    args: &[String],
+    cancel: &CancelToken,
+) -> crate::error::Result<String> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    GitEngine::run_git_cli_cancellable(repo_path, &refs, cancel)
+}
+
+fn run_all(
+    repo_path: &Path,
+    commands: &[Vec<String>],
+    cancel: &CancelToken,
+) -> crate::error::Result<String> {
+    let mut out = Vec::new();
+    for args in commands {
+        let text = run_args(repo_path, args, cancel)?;
+        if !text.is_empty() {
+            out.push(text);
+        }
+    }
+    Ok(out.join("\n"))
 }
 
 #[cfg(test)]
@@ -583,7 +643,7 @@ mod tests {
         let worker = RepoWorker::spawn(|| {}).expect("spawn");
         let mut last = 0;
         for _ in 0..20 {
-            last = worker.request_snapshot(dir.path().to_path_buf(), 10, None);
+            last = worker.request_snapshot(dir.path().to_path_buf(), LogQuery::all(10));
         }
         let mut seen = Vec::new();
         while let Ok(resp) = worker.rx.recv_timeout(Duration::from_millis(1500)) {
@@ -605,8 +665,8 @@ mod tests {
         git2::Repository::init(a.path()).expect("init");
         git2::Repository::init(b.path()).expect("init");
         let worker = RepoWorker::spawn(|| {}).expect("spawn");
-        worker.request_snapshot(a.path().to_path_buf(), 10, None);
-        worker.request_snapshot(b.path().to_path_buf(), 10, None);
+        worker.request_snapshot(a.path().to_path_buf(), LogQuery::all(10));
+        worker.request_snapshot(b.path().to_path_buf(), LogQuery::all(10));
         let mut answered = std::collections::HashSet::new();
         while let Ok(resp) = worker.rx.recv_timeout(Duration::from_millis(1500)) {
             if let WorkerResponse::SnapshotLoaded { repo_path, .. } = resp {

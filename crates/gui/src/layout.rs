@@ -1,11 +1,28 @@
 //! Draggable splitters between panes (SourceTree-style resizable layout).
 //!
-//! The size of the first pane is kept in egui's memory under the splitter's id, so it stays
-//! where the user left it while the app runs (and is shared by all tabs).
+//! Until a splitter is dragged its pane follows the default size (a share of the window); then
+//! the size is kept under the splitter's name, shared by all tabs and saved with the settings.
+
+use std::collections::HashMap;
 
 use egui::{CursorIcon, Rect, Sense, Ui, UiBuilder, Vec2, pos2};
 
-const HANDLE: f32 = 6.0;
+const HANDLE: f32 = 5.0;
+
+/// Sizes of the dragged splitters, by name.
+pub type Sizes = HashMap<String, f32>;
+
+fn sizes_id() -> egui::Id {
+    egui::Id::new("split_sizes")
+}
+
+pub fn sizes(ctx: &egui::Context) -> Sizes {
+    ctx.data(|d| d.get_temp(sizes_id())).unwrap_or_default()
+}
+
+pub fn set_sizes(ctx: &egui::Context, sizes: Sizes) {
+    ctx.data_mut(|d| d.insert_temp(sizes_id(), sizes));
+}
 
 #[derive(Clone, Copy)]
 enum Axis {
@@ -36,7 +53,10 @@ fn split<R>(
         Axis::Horizontal => avail.width(),
         Axis::Vertical => avail.height(),
     };
-    let stored: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(default_first);
+    let stored = ui
+        .data(|d| d.get_temp::<Sizes>(sizes_id()))
+        .and_then(|s| s.get(id_salt).copied())
+        .unwrap_or(default_first);
     let mut first = clamp(stored, total, min_first, min_second);
 
     let handle_rect = |first: f32| match axis {
@@ -62,6 +82,10 @@ fn split<R>(
             min_first,
             min_second,
         );
+        ui.data_mut(|d| {
+            d.get_temp_mut_or_default::<Sizes>(sizes_id())
+                .insert(id_salt.to_string(), first);
+        });
     }
     if handle.dragged() || handle.hovered() {
         ui.ctx().set_cursor_icon(match axis {
@@ -69,8 +93,6 @@ fn split<R>(
             Axis::Vertical => CursorIcon::ResizeVertical,
         });
     }
-    ui.data_mut(|d| d.insert_temp(id, first));
-
     let (a, b) = match axis {
         Axis::Horizontal => (
             Rect::from_min_max(avail.min, pos2(avail.left() + first, avail.bottom())),
@@ -156,7 +178,7 @@ mod tests {
     #[test]
     fn both_panes_keep_their_minimum() {
         assert_eq!(clamp(50.0, 1000.0, 160.0, 200.0), 160.0);
-        assert_eq!(clamp(990.0, 1000.0, 160.0, 200.0), 794.0);
+        assert_eq!(clamp(990.0, 1000.0, 160.0, 200.0), 795.0);
         assert_eq!(clamp(400.0, 1000.0, 160.0, 200.0), 400.0);
         // Too small for both: the first pane gets its minimum, never a negative size.
         assert_eq!(clamp(400.0, 300.0, 160.0, 200.0), 160.0);

@@ -96,7 +96,7 @@ pub struct GraphEdge {
     pub is_merge_edge: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphRow {
     pub lane: usize,
     pub color_idx: usize,
@@ -116,6 +116,7 @@ pub struct CommitEntry {
     pub message: String,
     pub author_name: String,
     pub author_email: String,
+    pub committer_name: String,
     pub timestamp: i64,
     pub refs: Vec<RefLabel>,
     pub graph: GraphRow,
@@ -204,4 +205,70 @@ pub struct RepoSnapshot {
     pub stashes: Vec<StashEntry>,
     pub commits: Vec<CommitEntry>,
     pub has_more_commits: bool,
+    pub remotes: Vec<RemoteInfo>,
+    /// Paths of the submodules.
+    pub submodules: Vec<String>,
+    /// `user.name` and `user.email` in effect for this repository.
+    pub user_name: String,
+    pub user_email: String,
+    /// Graph row of the uncommitted changes, drawn above the log: present when the working
+    /// tree has changes and HEAD is in the loaded log.
+    pub worktree_row: Option<GraphRow>,
+    /// Message git prepared for the commit in progress (merge, revert…).
+    pub prepared_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteInfo {
+    pub name: String,
+    pub url: String,
+}
+
+/// Which commits the log starts from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogScope {
+    #[default]
+    AllBranches,
+    /// HEAD (and its upstream when remote branches are shown).
+    CurrentBranch,
+    /// One ref or commit.
+    Ref(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogQuery {
+    pub limit: usize,
+    pub scope: LogScope,
+    pub show_remotes: bool,
+    /// Newest first (parents still after their children) instead of branch by branch.
+    pub date_order: bool,
+}
+
+impl LogQuery {
+    pub fn all(limit: usize) -> Self {
+        Self {
+            limit,
+            scope: LogScope::AllBranches,
+            show_remotes: true,
+            date_order: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommitLog {
+    pub commits: Vec<CommitEntry>,
+    pub has_more: bool,
+    pub worktree_row: Option<GraphRow>,
+}
+
+/// What the Search view looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    Message,
+    /// Commits that add or remove the text (`git log -S`).
+    FileChanges,
+    Author,
+    /// History of one file, followed across renames.
+    FileHistory,
 }

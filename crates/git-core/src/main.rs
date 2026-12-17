@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use git_core::GitEngine;
+use git_core::{GitEngine, LogQuery, LogScope};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -58,6 +58,14 @@ fn main() -> ExitCode {
     }
 }
 
+fn log_query(limit: usize, branch: Option<String>) -> LogQuery {
+    let mut query = LogQuery::all(limit);
+    if let Some(branch) = branch {
+        query.scope = LogScope::Ref(branch);
+    }
+    query
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Commands::Snapshot {
@@ -65,7 +73,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             limit,
             branch,
         } => {
-            let snap = GitEngine::load_snapshot(&repo, limit, branch.as_deref())?;
+            let snap = GitEngine::load_snapshot(&repo, &log_query(limit, branch))?;
             println!("{}", serde_json::to_string_pretty(&snap)?);
             Ok(())
         }
@@ -82,13 +90,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         } => {
             let r = GitEngine::open_repo(&repo)?;
             let (_, _, ref_map) = GitEngine::read_refs(&r)?;
-            let (commits, has_more) =
-                GitEngine::read_commits(&r, &ref_map, limit, branch.as_deref())?;
+            let log = GitEngine::read_commits(&r, &ref_map, &log_query(limit, branch), false)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "commits": commits,
-                    "has_more": has_more,
+                    "commits": log.commits,
+                    "has_more": log.has_more,
                 }))?
             );
             Ok(())

@@ -3,8 +3,9 @@ use crate::diff::{ParseOptions, parse_git2_diff};
 use crate::error::{GitCoreError, Result};
 use crate::graph::compute_graph_layout;
 use crate::models::{
-    CommitEntry, DiffFile, FileChangeKind, RefKind, RefLabel, RepoSnapshot, RepoStatus,
-    RepoSummary, StashEntry, StatusEntry,
+    CommitEntry, CommitLog, DiffFile, FileChangeKind, GraphRow, LogQuery, LogScope, RefKind,
+    RefLabel, RemoteInfo, RepoSnapshot, RepoStatus, RepoSummary, SearchKind, StashEntry,
+    StatusEntry,
 };
 use crate::partial::{LineMode, select_lines};
 use git2::build::CheckoutBuilder;
@@ -32,6 +33,25 @@ pub type RefsByOid = HashMap<String, Vec<RefLabel>>;
 pub const COMMIT_LINE_BUDGET: usize = 30_000;
 
 pub struct GitEngine;
+
+/// The index entry of a file as it is in `HEAD`.
+fn head_index_entry(path: &str, entry: &git2::TreeEntry<'_>) -> git2::IndexEntry {
+    let zero = git2::IndexTime::new(0, 0);
+    git2::IndexEntry {
+        ctime: zero,
+        mtime: zero,
+        dev: 0,
+        ino: 0,
+        mode: entry.filemode().unsigned_abs(),
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: entry.id(),
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    }
+}
 
 impl GitEngine {
     /// Branch, ahead/behind and change counts for the repository list.
@@ -66,6 +86,16 @@ impl GitEngine {
         repo.workdir().map(Path::to_path_buf)
     }
 
+    /// Values of `keys` in the repository's effective configuration; unset keys are left out.
+    pub fn config_values(path: &Path, keys: &[&str]) -> HashMap<String, String> {
+        let Ok(config) = Self::open_repo(path).and_then(|r| Ok(r.config()?)) else {
+            return HashMap::new();
+        };
+        keys.iter()
+            .filter_map(|k| Some(((*k).to_string(), config.get_string(k).ok()?)))
+            .collect()
+    }
+
     pub fn open_repo(path: &Path) -> Result<Repository> {
         Repository::discover(path).map_err(|e| {
             if e.code() == git2::ErrorCode::NotFound {
@@ -84,25 +114,47 @@ impl GitEngine {
             .to_string()
     }
 
-    pub fn load_snapshot(
-        path: &Path,
-        commit_limit: usize,
-        branch_filter: Option<&str>,
-    ) -> Result<RepoSnapshot> {
+    pub fn load_snapshot(path: &Path, query: &LogQuery) -> Result<RepoSnapshot> {
         let mut repo = Self::open_repo(path)?;
         let status = Self::read_status(&repo)?;
         let (branches, tags, ref_map) = Self::read_refs(&repo)?;
         let stashes = Self::read_stashes(&mut repo)?;
-        let (commits, has_more_commits) =
-            Self::read_commits(&repo, &ref_map, commit_limit, branch_filter)?;
+        let dirty = !status.staged.is_empty() || !status.unstaged.is_empty();
+        let log = Self::read_commits(&repo, &ref_map, query, dirty)?;
+        let remotes = Self::read_remotes(&repo);
+        let submodules = repo
+            .submodules()
+            .map(|subs| {
+                subs.iter()
+                    .map(|s| s.path().to_string_lossy().replace('\\', "/"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let config = repo.config().and_then(|mut c| c.snapshot()).ok();
+        let config_text = |key: &str| {
+            config
+                .as_ref()
+                .and_then(|c| c.get_string(key).ok())
+                .unwrap_or_default()
+        };
+        let prepared_message = (repo.state() != RepositoryState::Clean)
+            .then(|| repo.message().ok())
+            .flatten()
+            .map(|m| strip_comment_lines(&m));
 
         Ok(RepoSnapshot {
             status,
             branches,
             tags,
             stashes,
-            commits,
-            has_more_commits,
+            commits: log.commits,
+            has_more_commits: log.has_more,
+            remotes,
+            submodules,
+            user_name: config_text("user.name"),
+            user_email: config_text("user.email"),
+            worktree_row: log.worktree_row,
+            prepared_message,
         })
     }
 
@@ -358,115 +410,143 @@ impl GitEngine {
         Ok(stashes)
     }
 
+    fn read_remotes(repo: &Repository) -> Vec<RemoteInfo> {
+        let Ok(names) = repo.remotes() else {
+            return Vec::new();
+        };
+        names
+            .iter()
+            .flatten()
+            .map(|name| RemoteInfo {
+                name: name.to_string(),
+                url: repo
+                    .find_remote(name)
+                    .ok()
+                    .and_then(|r| r.url().map(ToString::to_string))
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// Commits whose message, author or changes match `query`, newest first; or the history
+    /// of one file. Runs `git log`, so matching follows git's own rules.
+    pub fn search_commits(
+        path: &Path,
+        kind: SearchKind,
+        query: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<CommitEntry>> {
+        let max = format!("--max-count={limit}");
+        let mut args = vec!["--literal-pathspecs", "log", "--format=%H", &max];
+        let pattern;
+        match kind {
+            SearchKind::FileHistory => args.extend(["--follow", "--", query]),
+            _ => {
+                args.extend(["--exclude=refs/stash", "--all", "--fixed-strings", "-i"]);
+                pattern = match kind {
+                    SearchKind::Author => format!("--author={query}"),
+                    SearchKind::FileChanges => format!("-S{query}"),
+                    _ => format!("--grep={query}"),
+                };
+                args.push(&pattern);
+            }
+        }
+        let out = Self::run_git_cli_cancellable(path, &args, cancel)?;
+        let repo = Self::open_repo(path)?;
+        let (_, _, refs) = Self::read_refs(&repo)?;
+        out.lines()
+            .filter_map(|line| Oid::from_str(line.trim()).ok())
+            .map(|oid| {
+                let mut entry = commit_entry(&repo.find_commit(oid)?);
+                entry.refs = refs.get(&entry.oid).cloned().unwrap_or_default();
+                Ok(entry)
+            })
+            .collect()
+    }
+
+    /// The log `query` asks for. With `with_worktree`, also the graph row of the uncommitted
+    /// changes (a virtual child of HEAD above the first commit).
     pub fn read_commits(
         repo: &Repository,
         ref_map: &RefsByOid,
-        limit: usize,
-        branch_filter: Option<&str>,
-    ) -> Result<(Vec<CommitEntry>, bool)> {
+        query: &LogQuery,
+        with_worktree: bool,
+    ) -> Result<CommitLog> {
         if repo.is_empty().unwrap_or(true) {
-            return Ok((Vec::new(), false));
+            return Ok(CommitLog::default());
         }
 
         let mut revwalk = repo.revwalk()?;
-        revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-
-        if let Some(ref_name) = branch_filter {
-            if let Ok(obj) = repo.revparse_single(ref_name) {
-                revwalk.push(obj.id())?;
-            }
+        revwalk.set_sorting(if query.date_order {
+            Sort::TOPOLOGICAL | Sort::TIME
         } else {
-            let mut pushed_any = false;
-            if revwalk.push_head().is_ok() {
-                pushed_any = true;
+            Sort::TOPOLOGICAL
+        })?;
+
+        match &query.scope {
+            LogScope::Ref(name) => {
+                if let Ok(obj) = repo.revparse_single(name) {
+                    revwalk.push(obj.id())?;
+                }
             }
-            if revwalk.push_glob("refs/heads/*").is_ok() {
-                pushed_any = true;
+            LogScope::CurrentBranch => {
+                // HEAD may have no commit yet: then the log is empty.
+                let _ = revwalk.push_head();
+                if query.show_remotes
+                    && let Ok(head) = repo.head()
+                    && head.is_branch()
+                    && let Ok(upstream) = git2::Branch::wrap(head).upstream()
+                    && let Some(oid) = upstream.get().target()
+                {
+                    revwalk.push(oid)?;
+                }
             }
-            if revwalk.push_glob("refs/remotes/*").is_ok() {
-                pushed_any = true;
-            }
-            if revwalk.push_glob("refs/tags/*").is_ok() {
-                pushed_any = true;
-            }
-            if !pushed_any {
-                return Ok((Vec::new(), false));
+            LogScope::AllBranches => {
+                let _ = revwalk.push_head();
+                let _ = revwalk.push_glob("refs/heads/*");
+                let _ = revwalk.push_glob("refs/tags/*");
+                if query.show_remotes {
+                    let _ = revwalk.push_glob("refs/remotes/*");
+                }
             }
         }
 
-        let mut raw_commits = Vec::with_capacity(limit.min(512));
-        let mut graph_inputs = Vec::with_capacity(limit.min(512));
+        let mut commits = Vec::with_capacity(query.limit.min(512));
         let mut has_more = false;
-
-        for (idx, oid_res) in revwalk.enumerate() {
-            if idx >= limit {
+        for (idx, oid) in revwalk.enumerate() {
+            if idx >= query.limit {
                 has_more = true;
                 break;
             }
-            let oid = oid_res?;
-            let commit = repo.find_commit(oid)?;
-            let oid_str = oid.to_string();
-            let short_oid = oid_str.chars().take(7).collect();
-            let parents: Vec<String> = commit.parent_ids().map(|p| p.to_string()).collect();
-            let message = commit.message().unwrap_or("").to_string();
-            let summary = commit
-                .summary()
-                .unwrap_or_else(|| message.lines().next().unwrap_or(""))
-                .to_string();
-            let author = commit.author();
-            let author_name = author.name().unwrap_or("Unknown").to_string();
-            let author_email = author.email().unwrap_or("").to_string();
-            let timestamp = commit.time().seconds();
-
-            graph_inputs.push((oid_str.clone(), parents.clone()));
-            raw_commits.push((
-                oid_str,
-                short_oid,
-                parents,
-                summary,
-                message,
-                author_name,
-                author_email,
-                timestamp,
-            ));
+            let mut entry = commit_entry(&repo.find_commit(oid?)?);
+            entry.refs = ref_map.get(&entry.oid).cloned().unwrap_or_default();
+            commits.push(entry);
         }
 
-        let graph_rows = compute_graph_layout(&graph_inputs);
-        let commits = raw_commits
-            .into_iter()
-            .zip(graph_rows)
-            .map(
-                |(
-                    (
-                        oid,
-                        short_oid,
-                        parents,
-                        summary,
-                        message,
-                        author_name,
-                        author_email,
-                        timestamp,
-                    ),
-                    graph,
-                )| {
-                    let refs = ref_map.get(&oid).cloned().unwrap_or_default();
-                    CommitEntry {
-                        oid,
-                        short_oid,
-                        parents,
-                        summary,
-                        message,
-                        author_name,
-                        author_email,
-                        timestamp,
-                        refs,
-                        graph,
-                    }
-                },
-            )
-            .collect();
+        let mut graph_inputs = Vec::with_capacity(commits.len() + 1);
+        let head = repo
+            .head()
+            .ok()
+            .and_then(|h| h.target())
+            .map(|o| o.to_string())
+            .filter(|h| with_worktree && commits.iter().any(|c| &c.oid == h));
+        let has_worktree_row = head.is_some();
+        if let Some(head) = head {
+            graph_inputs.push((String::new(), vec![head]));
+        }
+        graph_inputs.extend(commits.iter().map(|c| (c.oid.clone(), c.parents.clone())));
+        let mut rows = compute_graph_layout(&graph_inputs).into_iter();
+        let worktree_row = if has_worktree_row { rows.next() } else { None };
+        for (commit, row) in commits.iter_mut().zip(rows) {
+            commit.graph = row;
+        }
 
-        Ok((commits, has_more))
+        Ok(CommitLog {
+            commits,
+            has_more,
+            worktree_row,
+        })
     }
 
     pub fn diff_working_file(path: &Path, file_path: &str, staged: bool) -> Result<Vec<DiffFile>> {
@@ -514,7 +594,37 @@ impl GitEngine {
             line_budget: (files.len() > 1).then_some(COMMIT_LINE_BUDGET),
             with_patches: true,
         };
-        parse_git2_diff(&diff, parse, cancel)
+        let mut out = parse_git2_diff(&diff, parse, cancel)?;
+        if !staged {
+            for file in &mut out {
+                if file.kind == FileChangeKind::Conflicted {
+                    Self::fill_conflict(&repo, file, cancel)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A conflicted file has no single index entry to compare with: show it against HEAD, which
+    /// brings the conflict markers into view. Without patches, as no hunk can be staged.
+    fn fill_conflict(repo: &Repository, file: &mut DiffFile, cancel: &CancelToken) -> Result<()> {
+        let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        let mut opts = DiffOptions::new();
+        opts.pathspec(&file.display_path)
+            .disable_pathspec_match(true)
+            .context_lines(3);
+        let diff = repo.diff_tree_to_workdir(head_tree.as_ref(), Some(&mut opts))?;
+        let parse = ParseOptions {
+            line_budget: None,
+            with_patches: false,
+        };
+        if let Some(found) = parse_git2_diff(&diff, parse, cancel)?.into_iter().next() {
+            *file = DiffFile {
+                kind: FileChangeKind::Conflicted,
+                ..found
+            };
+        }
+        Ok(())
     }
 
     pub fn diff_commit(path: &Path, commit_oid: &str) -> Result<Vec<DiffFile>> {
@@ -529,6 +639,16 @@ impl GitEngine {
         path: &Path,
         commit_oid: &str,
         only_file: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<DiffFile>> {
+        Self::diff_commit_with(path, commit_oid, only_file, false, cancel)
+    }
+
+    fn diff_commit_with(
+        path: &Path,
+        commit_oid: &str,
+        only_file: Option<&str>,
+        with_patches: bool,
         cancel: &CancelToken,
     ) -> Result<Vec<DiffFile>> {
         let repo = Self::open_repo(path)?;
@@ -551,7 +671,7 @@ impl GitEngine {
         }
         let parse = ParseOptions {
             line_budget: only_file.is_none().then_some(COMMIT_LINE_BUDGET),
-            with_patches: false,
+            with_patches,
         };
         parse_git2_diff(&diff, parse, cancel)
     }
@@ -586,7 +706,20 @@ impl GitEngine {
         if let Ok(head) = repo.head()
             && let Ok(target) = head.peel(git2::ObjectType::Commit)
         {
-            repo.reset_default(Some(&target), files.iter().map(AsRef::as_ref))?;
+            // Not `reset_default`: it reads the names as globs, so "[id].tsx" would mean "i.tsx".
+            let tree = target.peel_to_tree()?;
+            let mut index = repo.index()?;
+            for file in files {
+                let file = file.as_ref();
+                match tree.get_path(Path::new(file)) {
+                    Ok(entry) => index.add(&head_index_entry(file, &entry))?,
+                    Err(e) if e.code() == git2::ErrorCode::NotFound => {
+                        index.remove_path(Path::new(file))?;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            index.write()?;
             return Ok(());
         }
         // Unborn HEAD: remove from index directly
@@ -622,7 +755,10 @@ impl GitEngine {
     }
 
     pub fn discard_file(path: &Path, file_path: &str) -> Result<()> {
-        let repo = Self::open_repo(path)?;
+        Self::discard_paths(path, &[file_path])
+    }
+
+    fn discard_one(repo: &Repository, path: &Path, file_path: &str) -> Result<()> {
         let workdir = repo.workdir().unwrap_or(path);
         let status = repo.status_file(Path::new(file_path))?;
         if status.contains(Status::WT_NEW) {
@@ -634,15 +770,29 @@ impl GitEngine {
             }
         } else {
             let mut cb = CheckoutBuilder::new();
-            cb.force().path(file_path);
+            cb.force().disable_pathspec_match(true).path(file_path);
             repo.checkout_index(None, Some(&mut cb))?;
         }
         Ok(())
     }
 
+    /// Puts the files back to their staged version and deletes untracked ones. Like
+    /// `git checkout`, refuses (and changes nothing) when one of them has a conflict.
     pub fn discard_paths<S: AsRef<str>>(path: &Path, files: &[S]) -> Result<()> {
+        let repo = Self::open_repo(path)?;
         for file in files {
-            Self::discard_file(path, file.as_ref())?;
+            let file = file.as_ref();
+            if repo
+                .status_file(Path::new(file))?
+                .contains(Status::CONFLICTED)
+            {
+                return Err(GitCoreError::InvalidArgument(format!(
+                    "'{file}' has a conflict: resolve it first, or abort the merge"
+                )));
+            }
+        }
+        for file in files {
+            Self::discard_one(&repo, path, file.as_ref())?;
         }
         Ok(())
     }
@@ -728,6 +878,41 @@ impl GitEngine {
         };
 
         Ok(oid.to_string())
+    }
+
+    /// Undoes one hunk of `file` as changed by `commit_oid` in the working tree. The hunk is
+    /// named by its `@@` header.
+    pub fn reverse_commit_hunk(
+        path: &Path,
+        commit_oid: &str,
+        file: &str,
+        header: &str,
+    ) -> Result<()> {
+        let never = CancelToken::never();
+        let files = Self::diff_commit_with(path, commit_oid, Some(file), true, &never)?;
+        let hunk = files
+            .iter()
+            .flat_map(|f| &f.hunks)
+            .find(|h| h.header == header && !h.raw_patch.is_empty())
+            .ok_or_else(|| {
+                GitCoreError::InvalidArgument(format!("this hunk of {file} cannot be reversed"))
+            })?;
+        Self::discard_hunk_patch(path, &hunk.raw_patch)
+    }
+
+    /// Commits the index with `git commit`, so hooks, signing and a merge in progress behave
+    /// as in a terminal. `flags` are extra `git commit` options.
+    pub fn commit_cli(
+        path: &Path,
+        message: &str,
+        flags: &[&str],
+        cancel: &CancelToken,
+    ) -> Result<String> {
+        // Without useConfigOnly git would invent an identity from the machine name.
+        let mut args = vec!["-c", "user.useConfigOnly=true", "commit", "--file=-"];
+        args.extend(flags);
+        let message = message.trim().as_bytes().to_vec();
+        Self::run_git(path, &args, Some(message), cancel)
     }
 
     fn signature(repo: &Repository) -> Result<git2::Signature<'static>> {
@@ -821,6 +1006,16 @@ impl GitEngine {
         args: &[&str],
         cancel: &CancelToken,
     ) -> Result<String> {
+        Self::run_git(path, args, None, cancel)
+    }
+
+    /// Runs `git`, feeding `input` to its stdin.
+    fn run_git(
+        path: &Path,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        cancel: &CancelToken,
+    ) -> Result<String> {
         if cancel.is_cancelled() {
             return Err(GitCoreError::Cancelled);
         }
@@ -828,7 +1023,13 @@ impl GitEngine {
         cmd.current_dir(path)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
+            // No terminal to edit in: take the message git prepared.
+            .env("GIT_EDITOR", "true")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -839,6 +1040,12 @@ impl GitEngine {
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
 
         let mut child = cmd.spawn()?;
+        if let (Some(mut stdin), Some(bytes)) = (child.stdin.take(), input) {
+            std::thread::spawn(move || {
+                // A git that exits early closes the pipe; its exit code tells what happened.
+                let _ = std::io::Write::write_all(&mut stdin, &bytes);
+            });
+        }
         // Drain both pipes on their own threads so a chatty git cannot block on a full pipe.
         let out_reader = child.stdout.take().map(spawn_pipe_reader);
         let err_reader = child.stderr.take().map(spawn_pipe_reader);
@@ -877,6 +1084,40 @@ impl GitEngine {
             })
         }
     }
+}
+
+fn commit_entry(commit: &git2::Commit<'_>) -> CommitEntry {
+    let oid = commit.id().to_string();
+    let message = commit.message().unwrap_or("").to_string();
+    let summary = commit
+        .summary()
+        .unwrap_or_else(|| message.lines().next().unwrap_or(""))
+        .to_string();
+    let author = commit.author();
+    CommitEntry {
+        short_oid: oid.chars().take(7).collect(),
+        oid,
+        parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+        summary,
+        message,
+        author_name: author.name().unwrap_or("Unknown").to_string(),
+        author_email: author.email().unwrap_or("").to_string(),
+        committer_name: commit.committer().name().unwrap_or("Unknown").to_string(),
+        timestamp: commit.time().seconds(),
+        refs: Vec::new(),
+        graph: GraphRow::default(),
+    }
+}
+
+/// A prepared message without git's `#` hints (`MERGE_MSG` lists the conflicts in comments).
+fn strip_comment_lines(message: &str) -> String {
+    message
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// Stops `git` and everything it started. The pipe reader threads are not joined: a helper that

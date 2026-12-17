@@ -6,8 +6,8 @@ use egui::epaint::CubicBezierShape;
 use egui::{Color32, Painter, Pos2, Rect, Stroke};
 use git_core::GraphRow;
 
-const LANE_WIDTH: f32 = 14.0;
-const LEFT_PAD: f32 = 10.0;
+const LANE_WIDTH: f32 = 12.0;
+const LEFT_PAD: f32 = 12.0;
 const LINE_WIDTH: f32 = 2.0;
 const MAX_GRAPH_WIDTH: f32 = 260.0;
 
@@ -31,6 +31,17 @@ fn link(painter: &Painter, from: Pos2, to: Pos2, color: Color32) {
     }
 }
 
+/// How the dot of a row is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeStyle {
+    Plain,
+    Merge,
+    /// The checked-out commit: a ring.
+    Head,
+    /// The uncommitted changes: a grey ring.
+    Worktree,
+}
+
 /// Paints the lanes and node of one commit row into `rect` (the graph cell of that row).
 ///
 /// Row contract (from `git_core::graph::compute_graph_layout`): lanes never move between rows,
@@ -40,8 +51,7 @@ pub fn paint_graph_row(
     painter: &Painter,
     rect: Rect,
     row: &GraphRow,
-    is_merge: bool,
-    is_head: bool,
+    style: NodeStyle,
     palette: &AppPalette,
 ) {
     let painter = painter.with_clip_rect(rect);
@@ -75,21 +85,29 @@ pub fn paint_graph_row(
             &painter,
             Pos2::new(lane_x(edge.from_lane), cy),
             Pos2::new(lane_x(edge.to_lane), bottom),
-            palette.lane_color(edge.color_idx),
+            if style == NodeStyle::Worktree {
+                palette.text_muted
+            } else {
+                palette.lane_color(edge.color_idx)
+            },
         );
     }
 
     let color = palette.lane_color(row.color_idx);
-    let radius: f32 = if is_merge { 4.8 } else { 4.0 };
-    painter.circle_filled(node, radius, color);
-    if is_merge {
-        painter.circle_filled(node, 1.8, palette.bg_panel);
-    }
-    if is_head {
-        painter.circle_stroke(
-            node,
-            radius + 2.5,
-            Stroke::new(1.5_f32, palette.text_primary),
-        );
+    match style {
+        NodeStyle::Plain => {
+            painter.circle_filled(node, 3.8, color);
+        }
+        NodeStyle::Merge => {
+            painter.circle_filled(node, 4.4, color);
+            painter.circle_filled(node, 1.6, palette.bg_card);
+        }
+        NodeStyle::Head => {
+            painter.circle(node, 4.2, palette.bg_card, Stroke::new(2.0_f32, color));
+        }
+        NodeStyle::Worktree => {
+            let ring = Stroke::new(2.0_f32, palette.text_muted);
+            painter.circle(node, 4.0, palette.bg_card, ring);
+        }
     }
 }

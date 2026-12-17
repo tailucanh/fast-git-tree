@@ -12,7 +12,9 @@
 //! range, Ctrl+click to toggle one line, Esc to clear. The hunk's buttons then act on the
 //! selected lines only. A selection stays inside one hunk.
 
+use crate::icons;
 use crate::theme::AppPalette;
+use crate::widgets;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Galley, Pos2, Rect, ScrollArea, Sense, Vec2};
 use git_core::{DiffFile, DiffLine, DiffLineKind, LineMode, SyntaxKind};
@@ -32,8 +34,21 @@ pub enum DiffAction {
         lines: Vec<usize>,
         mode: LineMode,
     },
+    /// Undo a commit's hunk in the working tree.
+    Reverse {
+        file: String,
+        header: String,
+    },
     /// Load the hunks of `files[idx]`, left out by the commit diff's line budget.
     LoadFile(usize),
+}
+
+/// What the diff shows, which decides the buttons on its hunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffMode {
+    Unstaged,
+    Staged,
+    Commit,
 }
 
 /// Selected changed lines of one hunk.
@@ -54,7 +69,7 @@ enum RowRef {
 }
 
 const ROW_H: f32 = 18.0;
-const CODE_FONT: f32 = 13.0;
+const CODE_FONT: f32 = 12.0;
 /// Galleys kept before the cache is dropped and rebuilt from what is visible.
 const MAX_CACHED_GALLEYS: usize = 6_000;
 
@@ -248,7 +263,15 @@ impl VirtualDiffView {
             RowRef::Hunk(fi, hi) => {
                 let mut job = LayoutJob::default();
                 if let Some(h) = self.file(fi).and_then(|f| f.hunks.get(hi as usize)) {
-                    job.append(&h.header, 6.0, fmt(&font, palette.diff_hunk_fg));
+                    let (start, n) = if h.new_lines > 0 {
+                        (h.new_start, h.new_lines)
+                    } else {
+                        (h.old_start, h.old_lines)
+                    };
+                    let end = start + n.saturating_sub(1);
+                    let text = format!("Hunk {} : Lines {start}-{end}", hi + 1);
+                    let small = FontId::proportional(11.5);
+                    job.append(&text, 0.0, fmt(&small, palette.text_muted));
                 }
                 job
             }
@@ -271,41 +294,54 @@ impl VirtualDiffView {
         row: usize,
         top: f32,
         visible_right: f32,
-        staged_mode: Option<bool>,
+        palette: &AppPalette,
+        mode: DiffMode,
     ) -> Option<DiffAction> {
+        // Buttons from the right end of the row; `n` is the slot of the button.
         let slot = |w: f32, n: f32| {
             Rect::from_min_size(
-                Pos2::new(visible_right - 8.0 - w * n, top + 1.0),
-                Vec2::new(w - 4.0, ROW_H - 2.0),
+                Pos2::new(visible_right - 6.0 - w * n, top + 1.0),
+                Vec2::new(w - 5.0, ROW_H - 2.0),
             )
         };
         let mut button =
-            |rect: Rect, text: &str| ui.put(rect, egui::Button::new(text).small()).clicked();
+            |rect: Rect, text: &str| widgets::small_button(ui, rect, text, palette).clicked();
         match self.rows[row] {
             RowRef::File(fi) => {
                 let omitted = self.file(fi).is_some_and(|f| f.omitted);
-                (omitted && button(slot(90.0, 1.0), "Load diff"))
+                (omitted && button(slot(80.0, 1.0), "Load diff"))
                     .then_some(DiffAction::LoadFile(fi as usize))
             }
             RowRef::Hunk(fi, hi) => {
-                let is_staged = staged_mode?;
-                let patch = &self.file(fi)?.hunks.get(hi as usize)?.raw_patch;
+                let file = self.file(fi)?;
+                let hunk = file.hunks.get(hi as usize)?;
+                if mode == DiffMode::Commit {
+                    let reversible = !file.is_binary && !file.truncated;
+                    return (reversible && button(slot(90.0, 1.0), "Reverse hunk")).then(|| {
+                        DiffAction::Reverse {
+                            file: file.display_path.clone(),
+                            header: hunk.header.clone(),
+                        }
+                    });
+                }
+                let patch = &hunk.raw_patch;
                 if patch.is_empty() {
                     return None;
                 }
                 if let Some(lines) = self.selected_in(fi, hi) {
                     let n = lines.len();
+                    let unit = if n == 1 { "line" } else { "lines" };
                     let lines_action = |mode| DiffAction::Lines {
                         raw_patch: patch.clone(),
                         lines: lines.clone(),
                         mode,
                     };
-                    return if is_staged {
-                        button(slot(130.0, 1.0), &format!("Unstage {n} Line(s)"))
+                    return if mode == DiffMode::Staged {
+                        button(slot(118.0, 1.0), &format!("Unstage {n} {unit}"))
                             .then(|| lines_action(LineMode::Unstage))
                     } else {
-                        let stage = button(slot(120.0, 1.0), &format!("Stage {n} Line(s)"));
-                        let discard = button(slot(120.0, 2.0), &format!("Discard {n} Line(s)"));
+                        let discard = button(slot(108.0, 1.0), &format!("Discard {n} {unit}"));
+                        let stage = button(slot(108.0, 2.0), &format!("Stage {n} {unit}"));
                         if stage {
                             Some(lines_action(LineMode::Stage))
                         } else {
@@ -313,12 +349,12 @@ impl VirtualDiffView {
                         }
                     };
                 }
-                if is_staged {
-                    button(slot(100.0, 1.0), "Unstage Hunk")
+                if mode == DiffMode::Staged {
+                    button(slot(90.0, 1.0), "Unstage hunk")
                         .then(|| DiffAction::Unstage(patch.clone()))
                 } else {
-                    let stage = button(slot(90.0, 1.0), "Stage Hunk");
-                    let discard = button(slot(90.0, 2.0), "Discard Hunk");
+                    let discard = button(slot(86.0, 1.0), "Discard hunk");
+                    let stage = button(slot(86.0, 2.0), "Stage hunk");
                     if stage {
                         Some(DiffAction::Stage(patch.clone()))
                     } else {
@@ -334,15 +370,12 @@ impl VirtualDiffView {
         &mut self,
         ui: &mut egui::Ui,
         palette: &AppPalette,
-        staged_mode: Option<bool>,
+        mode: DiffMode,
     ) -> Option<DiffAction> {
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, palette.bg_card);
         if self.rows.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    egui::RichText::new("Select a file or commit to inspect diff")
-                        .color(palette.text_muted),
-                );
-            });
+            widgets::placeholder(ui, "Select a file to view the diff", palette);
             return None;
         }
         if self.galley_key != Some(palette.bg_panel) {
@@ -356,7 +389,7 @@ impl VirtualDiffView {
         let gutter_chars = 14.0;
         let content_w = (gutter_chars + self.max_chars as f32) * char_w + 24.0;
 
-        let selectable = staged_mode.is_some();
+        let selectable = mode != DiffMode::Commit;
         if selectable && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.selection = None;
         }
@@ -411,8 +444,8 @@ impl VirtualDiffView {
                     let rect =
                         Rect::from_min_size(Pos2::new(block.left(), top), Vec2::new(width, ROW_H));
                     let bg = match self.rows[row] {
-                        RowRef::File(_) => Some(palette.bg_card),
-                        RowRef::Hunk(..) => Some(palette.diff_hunk_bg),
+                        RowRef::File(_) => Some(palette.bg_panel),
+                        RowRef::Hunk(..) => None,
                         RowRef::Line(fi, hi, li) => match self.line(fi, hi, li).map(|l| l.kind) {
                             Some(DiffLineKind::Addition) => Some(palette.diff_add_bg),
                             Some(DiffLineKind::Deletion) => Some(palette.diff_del_bg),
@@ -430,13 +463,31 @@ impl VirtualDiffView {
                             palette.accent,
                         );
                     }
+                    let line = egui::Stroke::new(1.0_f32, palette.border);
+                    let mut left = rect.left() + 4.0;
+                    match self.rows[row] {
+                        RowRef::File(fi) => {
+                            if let Some(kind) = self.file(fi).map(|f| f.kind) {
+                                let at = Pos2::new(rect.left() + 12.0, rect.center().y);
+                                let color = palette.change_badge_color(kind);
+                                icons::paint_change(&painter, at, kind, color);
+                            }
+                            left += 18.0;
+                            painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+                        }
+                        RowRef::Hunk(..) => {
+                            painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                            left += char_w * 12.0;
+                        }
+                        RowRef::Line(..) => {}
+                    }
                     let galley = self.row_galley(ui, row, palette);
-                    let text_pos =
-                        Pos2::new(rect.left() + 4.0, top + (ROW_H - galley.size().y) * 0.5);
+                    let text_pos = Pos2::new(left, top + (ROW_H - galley.size().y) * 0.5);
                     painter.galley(text_pos, galley, palette.text_primary);
 
-                    if let Some(a) = self.header_buttons(ui, row, top, visible_right, staged_mode) {
-                        action = Some(a);
+                    let clicked = self.header_buttons(ui, row, top, visible_right, palette, mode);
+                    if clicked.is_some() {
+                        action = clicked;
                     }
                 }
 
@@ -447,14 +498,14 @@ impl VirtualDiffView {
                 }
                 resp.context_menu(|ui| {
                     if let Some(s) = self.selection.as_ref()
-                        && let Some(staged) = staged_mode
+                        && selectable
                         && let Some(patch) = self
                             .file(s.file)
                             .and_then(|f| f.hunks.get(s.hunk as usize))
                             .map(|h| h.raw_patch.clone())
                     {
                         let lines: Vec<usize> = s.lines.iter().map(|&l| l as usize).collect();
-                        let modes: &[(&str, LineMode)] = if staged {
+                        let modes: &[(&str, LineMode)] = if mode == DiffMode::Staged {
                             &[("Unstage selected lines", LineMode::Unstage)]
                         } else {
                             &[
@@ -504,7 +555,7 @@ fn fmt(font: &FontId, color: Color32) -> TextFormat {
 }
 
 fn file_header_job(f: &DiffFile, palette: &AppPalette) -> LayoutJob {
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(12.0);
     let small = FontId::proportional(11.5);
     let mut job = LayoutJob::default();
     job.append(&f.display_path, 2.0, fmt(&font, palette.text_primary));

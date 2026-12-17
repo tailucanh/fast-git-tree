@@ -5,19 +5,22 @@
 //! folder and no files are shown on one row (`src/app/ui`), as in VS Code.
 //!
 //! Every row is painted directly in one click-sensing rect: nothing on it takes the click
-//! away from the row, and only the small +/−/↺ buttons are widgets.
+//! away from the row, and only the small +/−/↺ buttons (shown on the row under the pointer)
+//! are widgets.
 //!
 //! Selection works as in SourceTree: click selects one file, Shift+click selects the files
 //! shown between the last clicked file and this one, Ctrl+click adds or removes one file.
 //! The +/−/↺ buttons and the context menu of a selected file act on the whole selection.
 
+use crate::icons;
 use crate::theme::AppPalette;
-use egui::{Color32, FontId, Pos2, Rect, ScrollArea, Sense, Vec2};
+use crate::widgets;
+use egui::{FontId, Pos2, Rect, ScrollArea, Sense, Vec2};
 use git_core::FileChangeKind;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-pub const ROW_H: f32 = 20.0;
-const INDENT: f32 = 14.0;
+pub const ROW_H: f32 = 24.0;
+const INDENT: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListMode {
@@ -133,6 +136,11 @@ pub struct TreeState {
 }
 
 impl TreeState {
+    /// Forgets the cached rows (the items were reordered in place).
+    pub fn invalidate(&mut self) {
+        self.generation += 1;
+    }
+
     pub fn toggle(&mut self, dir: &str) {
         if !self.collapsed.remove(dir) {
             self.collapsed.insert(dir.to_string());
@@ -273,6 +281,20 @@ pub enum ListEvent {
     Primary(Vec<usize>),
     /// "↺" on files: one file or the selection.
     Discard(Vec<usize>),
+    /// An entry of the context menu, on one file or the selection.
+    Menu(FileCommand, Vec<usize>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCommand {
+    Open,
+    ShowInExplorer,
+    Log,
+    Ignore,
+    StopTracking,
+    ResolveMine,
+    ResolveTheirs,
+    MarkResolved,
 }
 
 /// Draws the list and returns what the user did. `key` identifies the list content (see
@@ -301,8 +323,7 @@ pub fn show_list(
             &flat
         }
     };
-    let font = FontId::proportional(13.0);
-    let badge_font = FontId::monospace(11.5);
+    let font = FontId::proportional(12.0);
     let modifiers = click_modifiers(ui);
     let is_selected =
         |idx: usize| selection.is_some_and(|s| items.get(idx).is_some_and(|i| s.contains(i.path)));
@@ -327,15 +348,19 @@ pub fn show_list(
                 } else if resp.hovered() {
                     painter.rect_filled(rect, 0.0, palette.bg_hover);
                 }
-                // Buttons on the left, as in SourceTree.
-                let mut x = rect.left() + 2.0;
+                // Buttons at the right end of the row under the pointer.
+                let show_buttons = ui.rect_contains_pointer(rect);
+                let mut right = rect.right() - 4.0;
                 let mut button = |ui: &mut egui::Ui, text: &str, tip: &str| {
+                    if !show_buttons {
+                        return false;
+                    }
                     let r = Rect::from_min_size(
-                        Pos2::new(x, rect.top() + 1.0),
-                        Vec2::new(20.0, ROW_H - 2.0),
+                        Pos2::new(right - 20.0, rect.top() + 3.0),
+                        Vec2::new(20.0, ROW_H - 6.0),
                     );
-                    x += 23.0;
-                    ui.put(r, egui::Button::new(text).small())
+                    right -= 23.0;
+                    widgets::small_button(ui, r, text, palette)
                         .on_hover_text(tip)
                         .clicked()
                 };
@@ -363,54 +388,39 @@ pub fn show_list(
                         if button(ui, "+", if is_dir { "Stage folder" } else { "Stage file" }) {
                             event = Some(ListEvent::Primary(row_files()));
                         }
-                        if let TreeRow::File { idx, .. } = row {
-                            if button(ui, "↺", "Discard changes") {
-                                event = Some(ListEvent::Discard(targets(*idx)));
-                            }
-                        } else {
-                            x += 23.0;
+                        if let TreeRow::File { idx, .. } = row
+                            && button(ui, "↺", "Discard changes")
+                        {
+                            event = Some(ListEvent::Discard(targets(*idx)));
                         }
                     }
                 }
                 let depth = match row {
                     TreeRow::Dir { depth, .. } | TreeRow::File { depth, .. } => *depth,
                 };
-                let mut tx = x + 4.0 + f32::from(depth) * INDENT;
+                let mut tx = rect.left() + 4.0 + f32::from(depth) * INDENT;
                 let cy = rect.center().y;
                 match row {
                     TreeRow::Dir {
                         path,
                         label,
-                        files,
                         collapsed,
                         ..
                     } => {
-                        paint_chevron(
+                        let chevron = Pos2::new(tx + 5.0, cy);
+                        icons::paint_chevron(&painter, chevron, *collapsed, palette.text_primary);
+                        tx += 18.0;
+                        let folder = Pos2::new(tx, cy);
+                        icons::paint_folder(&painter, folder, !*collapsed, palette.icon_dark);
+                        tx += 22.0;
+                        widgets::text_at(
+                            ui,
                             &painter,
-                            Pos2::new(tx + 5.0, cy),
-                            *collapsed,
-                            palette.text_muted,
-                        );
-                        tx += 14.0;
-                        paint_folder(&painter, Pos2::new(tx, cy), palette.syn_type);
-                        tx += 19.0;
-                        let g = painter.layout_no_wrap(
-                            label.clone(),
+                            Pos2::new(tx, cy),
+                            label,
                             font.clone(),
                             palette.text_primary,
-                        );
-                        let w = g.size().x;
-                        painter.galley(
-                            Pos2::new(tx, cy - g.size().y * 0.5),
-                            g,
-                            palette.text_primary,
-                        );
-                        painter.text(
-                            Pos2::new(tx + w + 6.0, cy),
-                            egui::Align2::LEFT_CENTER,
-                            files.len().to_string(),
-                            FontId::proportional(11.0),
-                            palette.text_muted,
+                            right - tx - 4.0,
                         );
                         if resp.clicked() {
                             toggle = Some(path.clone());
@@ -420,14 +430,17 @@ pub fn show_list(
                         let Some(item) = items.get(*idx) else {
                             continue;
                         };
-                        painter.text(
-                            Pos2::new(tx, cy),
-                            egui::Align2::LEFT_CENTER,
-                            item.kind.badge(),
-                            badge_font.clone(),
+                        // Under a folder: aligned with the folder's icon.
+                        if mode == ListMode::Tree {
+                            tx += 18.0;
+                        }
+                        icons::paint_change(
+                            &painter,
+                            Pos2::new(tx + 7.0, cy),
+                            item.kind,
                             palette.change_badge_color(item.kind),
                         );
-                        tx += 14.0;
+                        tx += 22.0;
                         let shown = match mode {
                             ListMode::Tree => item.path.rsplit('/').next().unwrap_or(item.path),
                             ListMode::Flat => item.path,
@@ -446,7 +459,7 @@ pub fn show_list(
                                 ..Default::default()
                             },
                         );
-                        job.wrap.max_width = (rect.right() - tx - 4.0).max(10.0);
+                        job.wrap.max_width = (right - tx - 4.0).max(10.0);
                         job.wrap.max_rows = 1;
                         job.wrap.break_anywhere = true;
                         let g = ui.fonts(|f| f.layout_job(job));
@@ -478,6 +491,27 @@ pub fn show_list(
                             } else {
                                 format!("{n} files")
                             };
+                            let mut command = |ui: &mut egui::Ui, text: &str, cmd: FileCommand| {
+                                if ui.button(text).clicked() {
+                                    event = Some(ListEvent::Menu(cmd, t.clone()));
+                                    ui.close_menu();
+                                }
+                            };
+                            command(ui, "Open", FileCommand::Open);
+                            command(ui, "Show in Explorer", FileCommand::ShowInExplorer);
+                            ui.separator();
+                            if items.get(*idx).map(|i| i.kind) == Some(FileChangeKind::Conflicted) {
+                                command(ui, "Resolve Using 'Mine'", FileCommand::ResolveMine);
+                                command(ui, "Resolve Using 'Theirs'", FileCommand::ResolveTheirs);
+                                command(ui, "Mark Resolved", FileCommand::MarkResolved);
+                                ui.separator();
+                            }
+                            if matches!(buttons, RowButtons::StageDiscard) {
+                                command(ui, "Ignore…", FileCommand::Ignore);
+                                command(ui, "Stop Tracking", FileCommand::StopTracking);
+                            }
+                            command(ui, "Log Selected…", FileCommand::Log);
+                            ui.separator();
                             match buttons {
                                 RowButtons::None => {}
                                 RowButtons::Unstage => {
@@ -537,37 +571,6 @@ pub fn click_modifiers(ui: &egui::Ui) -> egui::Modifiers {
             })
             .unwrap_or(i.modifiers)
     })
-}
-
-fn paint_chevron(painter: &egui::Painter, c: Pos2, collapsed: bool, color: Color32) {
-    let pts = if collapsed {
-        vec![
-            Pos2::new(c.x - 2.0, c.y - 4.0),
-            Pos2::new(c.x + 2.5, c.y),
-            Pos2::new(c.x - 2.0, c.y + 4.0),
-        ]
-    } else {
-        vec![
-            Pos2::new(c.x - 4.0, c.y - 2.0),
-            Pos2::new(c.x, c.y + 2.5),
-            Pos2::new(c.x + 4.0, c.y - 2.0),
-        ]
-    };
-    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
-}
-
-/// A small folder shape (no font glyph needed).
-fn paint_folder(painter: &egui::Painter, left_center: Pos2, color: Color32) {
-    let body = Rect::from_min_size(
-        Pos2::new(left_center.x, left_center.y - 4.5),
-        Vec2::new(15.0, 10.0),
-    );
-    let tab = Rect::from_min_size(
-        Pos2::new(left_center.x, left_center.y - 6.5),
-        Vec2::new(6.0, 3.0),
-    );
-    painter.rect_filled(tab, 1.0, color);
-    painter.rect_filled(body, 1.5, color);
 }
 
 #[cfg(test)]

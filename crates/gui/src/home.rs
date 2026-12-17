@@ -374,7 +374,7 @@ pub fn repo_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn show_in_file_manager(path: &Path) {
+pub fn show_in_file_manager(path: &Path) {
     #[cfg(windows)]
     let program = "explorer";
     #[cfg(target_os = "macos")]

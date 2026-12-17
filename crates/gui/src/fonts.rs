@@ -11,8 +11,15 @@ use std::sync::Arc;
 /// (font name, file, family it leads) in priority order; fallbacks come after.
 const UI_FONTS: &[&str] = &["segoeui.ttf"];
 const MONO_FONTS: &[&str] = &["consola.ttf"];
+/// Bold interface text: headings, the HEAD commit.
+const BOLD_FONTS: &[&str] = &["segoeuib.ttf"];
 /// Symbols such as ● ✓ ↑ ↓ that Segoe UI and Consolas lack.
 const SYMBOL_FONTS: &[&str] = &["seguisym.ttf"];
+
+/// Bold interface font (the regular one where Segoe UI Bold is missing).
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
 
 fn font_dir() -> Option<PathBuf> {
     let windir = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot"))?;
@@ -35,10 +42,12 @@ fn load(defs: &mut FontDefinitions, dir: &std::path::Path, files: &[&str]) -> Ve
 
 pub fn install(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
+    let mut bold = Vec::new();
     if let Some(dir) = font_dir() {
         let ui = load(&mut defs, &dir, UI_FONTS);
         let mono = load(&mut defs, &dir, MONO_FONTS);
         let symbols = load(&mut defs, &dir, SYMBOL_FONTS);
+        bold = load(&mut defs, &dir, BOLD_FONTS);
 
         if let Some(list) = defs.families.get_mut(&FontFamily::Proportional) {
             // System fonts first, egui's own (with its emoji/icon coverage) after them.
@@ -56,16 +65,20 @@ pub fn install(ctx: &egui::Context) {
             list.extend(rest);
         }
     }
+    if let Some(regular) = defs.families.get(&FontFamily::Proportional) {
+        bold.extend(regular.iter().cloned());
+    }
+    defs.families.insert(FontFamily::Name("bold".into()), bold);
     ctx.set_fonts(defs);
 
     ctx.all_styles_mut(|style| {
         use FontFamily::{Monospace, Proportional};
         style.text_styles = [
             (TextStyle::Small, FontId::new(11.0, Proportional)),
-            (TextStyle::Body, FontId::new(13.0, Proportional)),
-            (TextStyle::Button, FontId::new(13.0, Proportional)),
+            (TextStyle::Body, FontId::new(12.0, Proportional)),
+            (TextStyle::Button, FontId::new(12.0, Proportional)),
             (TextStyle::Heading, FontId::new(17.0, Proportional)),
-            (TextStyle::Monospace, FontId::new(13.0, Monospace)),
+            (TextStyle::Monospace, FontId::new(12.0, Monospace)),
         ]
         .into();
     });

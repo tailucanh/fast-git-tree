@@ -1,0 +1,401 @@
+//! Runs the commands behind the dialogs (`git_core::ops`) on real repositories and checks the
+//! result with `git` itself.
+
+use git_core::ops::{self, MergeOptions, PushBranch, ResetMode, StashOptions, TagOptions};
+use git_core::{CancelToken, FileChangeKind, GitEngine, LogQuery, LogScope, SearchKind};
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    GitEngine::run_git_cli(dir, args).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+}
+
+fn run(dir: &Path, args: &[String]) -> git_core::Result<String> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    GitEngine::run_git_cli(dir, &refs)
+}
+
+fn run_all(dir: &Path, commands: &[Vec<String>]) {
+    for c in commands {
+        run(dir, c).unwrap_or_else(|e| panic!("git {c:?}: {e}"));
+    }
+}
+
+fn configure(dir: &Path) {
+    for (k, v) in [
+        ("user.name", "Tester"),
+        ("user.email", "tester@example.com"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        git(dir, &["config", k, v]);
+    }
+}
+
+fn commit_file(dir: &Path, name: &str, text: &str, message: &str) {
+    std::fs::write(dir.join(name), text).expect("write");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", message]);
+}
+
+/// A repository with one commit on `main`, and a bare `origin` it is pushed to.
+fn fixture() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().expect("tmp");
+    let origin = tmp.path().join("origin.git");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&origin).expect("mkdir");
+    std::fs::create_dir_all(&work).expect("mkdir");
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    git(&work, &["init", "-q", "-b", "main"]);
+    configure(&work);
+    commit_file(&work, "a.txt", "one\ntwo\nthree\n", "base");
+    let url = origin.to_string_lossy().to_string();
+    git(&work, &["remote", "add", "origin", &url]);
+    git(&work, &["push", "-q", "-u", "origin", "main"]);
+    (tmp, work)
+}
+
+fn head(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn branch_push_and_pull() {
+    let (tmp, work) = fixture();
+    run(&work, &ops::new_branch("feature/x", None, true)).expect("new branch");
+    assert_eq!(git(&work, &["branch", "--show-current"]), "feature/x");
+    commit_file(&work, "x.txt", "x\n", "x");
+    let branches = [PushBranch {
+        local: "feature/x".into(),
+        remote_branch: "feature/y".into(),
+        track: true,
+    }];
+    run_all(&work, &ops::push("origin", &branches, false, false));
+    assert_eq!(
+        git(&work, &["rev-parse", "--abbrev-ref", "feature/x@{u}"]),
+        "origin/feature/y"
+    );
+
+    // A second clone checks the remote branch out, adds to it and pushes; we pull it.
+    let other = tmp.path().join("other");
+    let origin = tmp.path().join("origin.git").to_string_lossy().to_string();
+    git(
+        tmp.path(),
+        &["clone", "-q", &origin, &other.to_string_lossy()],
+    );
+    configure(&other);
+    run(
+        &other,
+        &ops::checkout_remote_branch("feature/y", "origin/feature/y", true),
+    )
+    .expect("checkout remote");
+    commit_file(&other, "y.txt", "y\n", "from other");
+    git(&other, &["push", "-q"]);
+    run(
+        &work,
+        &ops::pull("origin", "feature/y", MergeOptions::default()),
+    )
+    .expect("pull");
+    assert_eq!(head(&work), head(&other));
+
+    run(&work, &ops::rename_branch("feature/x", "renamed")).expect("rename");
+    git(&work, &["checkout", "-q", "main"]);
+    assert!(
+        run(&work, &ops::delete_branches(&["renamed".into()], false)).is_ok(),
+        "merged into its upstream, so -d accepts it"
+    );
+    run(&work, &ops::delete_remote_branch("origin", "feature/y")).expect("delete remote");
+    assert_eq!(
+        git(&work, &["ls-remote", "--heads", "origin", "feature/y"]),
+        ""
+    );
+}
+
+#[test]
+fn merge_options_and_conflict_resolution() {
+    let (_tmp, work) = fixture();
+    git(&work, &["checkout", "-q", "-b", "side"]);
+    commit_file(&work, "b.txt", "b\n", "side work");
+    let side = head(&work);
+    git(&work, &["checkout", "-q", "main"]);
+    let no_ff = MergeOptions {
+        no_ff: true,
+        ..Default::default()
+    };
+    run(&work, &ops::merge(&side, no_ff)).expect("merge");
+    assert_eq!(git(&work, &["rev-parse", "HEAD^2"]), side);
+
+    // Both sides change the same line.
+    git(&work, &["checkout", "-q", "-b", "theirs"]);
+    commit_file(&work, "a.txt", "one\nTHEIRS\nthree\n", "theirs");
+    git(&work, &["checkout", "-q", "main"]);
+    commit_file(&work, "a.txt", "one\nMINE\nthree\n", "mine");
+    let merged = run(&work, &ops::merge("theirs", MergeOptions::default()));
+    assert!(merged.is_err(), "conflict expected");
+    let snap = GitEngine::load_snapshot(&work, &LogQuery::all(50)).expect("snapshot");
+    assert_eq!(snap.status.repo_state, "merge");
+    let prepared = snap.prepared_message.expect("MERGE_MSG");
+    assert!(prepared.starts_with("Merge branch 'theirs'"), "{prepared}");
+    assert!(!prepared.contains('#'), "{prepared}");
+    let shown =
+        GitEngine::diff_working_files_cancellable(&work, &["a.txt"], false, &CancelToken::never())
+            .expect("diff");
+    assert_eq!(shown[0].kind, FileChangeKind::Conflicted);
+    let lines = shown[0].hunks.iter().flat_map(|h| &h.lines);
+    let text: String = lines.map(|l| format!("{}\n", l.content)).collect();
+    assert!(
+        text.contains("<<<<<<<") && text.contains("THEIRS"),
+        "{text}"
+    );
+    assert!(shown[0].hunks.iter().all(|h| h.raw_patch.is_empty()));
+
+    run_all(
+        &work,
+        &ops::resolve_conflicts(&["a.txt".into()], true, false),
+    );
+    let text = std::fs::read_to_string(work.join("a.txt")).expect("read");
+    assert_eq!(text, "one\nMINE\nthree\n");
+    GitEngine::commit_cli(&work, &prepared, &[], &CancelToken::never()).expect("commit");
+    assert_eq!(
+        git(&work, &["rev-parse", "HEAD^2"]),
+        git(&work, &["rev-parse", "theirs"]),
+        "the commit that ends a merge keeps both parents"
+    );
+}
+
+#[test]
+fn rebase_conflict_keeps_mine_and_can_abort() {
+    let (_tmp, work) = fixture();
+    git(&work, &["checkout", "-q", "-b", "topic"]);
+    commit_file(&work, "a.txt", "one\nTOPIC\nthree\n", "topic");
+    let topic = head(&work);
+    git(&work, &["checkout", "-q", "main"]);
+    commit_file(&work, "a.txt", "one\nMAIN\nthree\n", "main");
+    git(&work, &["checkout", "-q", "topic"]);
+    let rebase = MergeOptions {
+        rebase: true,
+        ..Default::default()
+    };
+    assert!(run(&work, &ops::merge("main", rebase)).is_err());
+    let abort = ops::continue_or_abort("rebase", true).expect("command");
+    run(&work, &abort).expect("abort");
+    assert_eq!(head(&work), topic);
+
+    assert!(run(&work, &ops::merge("main", rebase)).is_err());
+    run_all(
+        &work,
+        &ops::resolve_conflicts(&["a.txt".into()], true, true),
+    );
+    let go_on = ops::continue_or_abort("rebase", false).expect("command");
+    run(&work, &go_on).expect("continue without an editor");
+    let text = std::fs::read_to_string(work.join("a.txt")).expect("read");
+    assert_eq!(text, "one\nTOPIC\nthree\n");
+}
+
+#[test]
+fn tags_stash_reset_cherry_pick_revert() {
+    let (_tmp, work) = fixture();
+    let base = head(&work);
+    let tag = TagOptions {
+        name: "v1".into(),
+        target: base.clone(),
+        message: "first".into(),
+        push_to: Some("origin".into()),
+        ..Default::default()
+    };
+    run_all(&work, &ops::add_tag(&tag));
+    assert_eq!(git(&work, &["cat-file", "-t", "v1"]), "tag");
+    assert!(git(&work, &["ls-remote", "--tags", "origin"]).contains("refs/tags/v1"));
+    run_all(&work, &ops::delete_tag("v1", Some("origin")));
+    assert_eq!(git(&work, &["ls-remote", "--tags", "origin"]), "");
+
+    std::fs::write(work.join("a.txt"), "staged\n").expect("write");
+    git(&work, &["add", "a.txt"]);
+    std::fs::write(work.join("new.txt"), "n\n").expect("write");
+    let staged = StashOptions {
+        message: "only staged".into(),
+        staged_only: true,
+        ..Default::default()
+    };
+    run(&work, &ops::stash(&staged)).expect("stash staged");
+    assert_eq!(git(&work, &["status", "--porcelain"]), "?? new.txt");
+    let untracked = StashOptions {
+        untracked: true,
+        ..Default::default()
+    };
+    run(&work, &ops::stash(&untracked)).expect("stash untracked");
+    assert_eq!(git(&work, &["status", "--porcelain"]), "");
+
+    commit_file(&work, "c.txt", "c\n", "add c");
+    let c = head(&work);
+    run(&work, &ops::reset(&base, ResetMode::Hard)).expect("reset");
+    assert_eq!(head(&work), base);
+    run(&work, &ops::cherry_pick(&c, false)).expect("pick");
+    assert!(work.join("c.txt").exists());
+    run(&work, &ops::revert(&head(&work), false)).expect("revert");
+    assert!(!work.join("c.txt").exists());
+}
+
+#[test]
+fn commit_runs_hooks_and_flags() {
+    let (_tmp, work) = fixture();
+    std::fs::create_dir_all(work.join(".git/hooks")).expect("mkdir");
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").expect("write");
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    std::fs::write(work.join("a.txt"), "changed\n").expect("write");
+    git(&work, &["add", "a.txt"]);
+    let never = CancelToken::never();
+    let err = GitEngine::commit_cli(&work, "msg", &[], &never).expect_err("hook refuses");
+    assert!(err.to_string().contains("refused"), "{err}");
+    let message = "tiêu đề\n\n# not a comment";
+    GitEngine::commit_cli(&work, message, &["--no-verify", "--signoff"], &never).expect("commit");
+    let body = git(&work, &["log", "-1", "--format=%B"]);
+    // git puts the trailer above a last paragraph of "#" lines, but keeps every line.
+    assert!(body.starts_with("tiêu đề\n"), "{body}");
+    assert!(body.contains("# not a comment"), "{body}");
+    assert!(body.contains("Signed-off-by: Tester"), "{body}");
+}
+
+#[test]
+fn log_scopes_worktree_row_and_search() {
+    let (_tmp, work) = fixture();
+    git(&work, &["checkout", "-q", "-b", "side"]);
+    commit_file(&work, "s.txt", "needle in side\n", "Side [commit]");
+    git(&work, &["checkout", "-q", "main"]);
+    git(&work, &["mv", "a.txt", "b.txt"]);
+    git(&work, &["commit", "-q", "-m", "rename a to b"]);
+
+    let mut query = LogQuery::all(100);
+    let all = GitEngine::load_snapshot(&work, &query).expect("snapshot");
+    assert_eq!(all.commits.len(), 3);
+    assert!(all.worktree_row.is_none(), "clean tree");
+    query.scope = LogScope::CurrentBranch;
+    let current = GitEngine::load_snapshot(&work, &query).expect("snapshot");
+    assert_eq!(current.commits.len(), 2);
+    assert_eq!(current.remotes[0].name, "origin");
+    assert_eq!(current.user_name, "Tester");
+
+    std::fs::write(work.join("b.txt"), "dirty\n").expect("write");
+    query.scope = LogScope::AllBranches;
+    let dirty = GitEngine::load_snapshot(&work, &query).expect("snapshot");
+    let row = dirty.worktree_row.expect("row for the changes");
+    let head_row = dirty
+        .commits
+        .iter()
+        .find(|c| Some(&c.oid) == dirty.status.head_oid.as_ref())
+        .expect("head");
+    assert_eq!(row.edges_down.len(), 1);
+    assert!(
+        head_row
+            .graph
+            .incoming_lanes
+            .iter()
+            .any(|&(lane, _)| lane == row.edges_down[0].to_lane),
+        "the changes are linked to HEAD"
+    );
+
+    let never = CancelToken::never();
+    let find = |kind, text: &str| -> Vec<String> {
+        GitEngine::search_commits(&work, kind, text, 50, &never)
+            .expect("search")
+            .into_iter()
+            .map(|c| c.summary)
+            .collect()
+    };
+    assert_eq!(find(SearchKind::Message, "side [C"), ["Side [commit]"]);
+    assert_eq!(find(SearchKind::FileChanges, "needle"), ["Side [commit]"]);
+    assert_eq!(find(SearchKind::Author, "tester").len(), 3);
+    assert_eq!(
+        find(SearchKind::FileHistory, "b.txt"),
+        ["rename a to b", "base"]
+    );
+}
+
+#[test]
+fn reverse_one_hunk_of_a_commit() {
+    let (_tmp, work) = fixture();
+    let numbered = |a: &str, b: &str| {
+        let mut lines: Vec<String> = (1..=40).map(|i| format!("line {i}")).collect();
+        lines[1] = a.to_string();
+        lines[35] = b.to_string();
+        lines.join("\n") + "\n"
+    };
+    commit_file(&work, "n.txt", &numbered("old a", "old b"), "numbers");
+    commit_file(&work, "n.txt", &numbered("new a", "new b"), "edit");
+    let oid = head(&work);
+    let diff = GitEngine::diff_commit(&work, &oid).expect("diff");
+    let header = diff[0].hunks[1].header.clone();
+    GitEngine::reverse_commit_hunk(&work, &oid, "n.txt", &header).expect("reverse");
+    let text = std::fs::read_to_string(work.join("n.txt")).expect("read");
+    assert_eq!(text, numbered("new a", "old b"));
+    assert!(GitEngine::reverse_commit_hunk(&work, &oid, "n.txt", "@@ nope @@").is_err());
+}
+
+#[test]
+fn git_flow_accepts_our_setup() {
+    let (_tmp, work) = fixture();
+    if GitEngine::run_git_cli(&work, &["flow", "version"]).is_err() {
+        return; // git-flow is not installed here
+    }
+    run_all(&work, &ops::flow_init("main", "develop", false));
+    let values = GitEngine::config_values(&work, &["gitflow.prefix.hotfix", "gitflow.none"]);
+    assert_eq!(values.len(), 1);
+    assert_eq!(values["gitflow.prefix.hotfix"], "hotfix/");
+
+    git(&work, &["flow", "feature", "start", "one"]);
+    assert_eq!(git(&work, &["branch", "--show-current"]), "feature/one");
+    commit_file(&work, "f.txt", "f\n", "feature");
+    run(&work, &ops::flow_finish("feature", "one")).expect("finish feature");
+    assert_eq!(git(&work, &["branch", "--show-current"]), "develop");
+    git(&work, &["flow", "release", "start", "1.0"]);
+    commit_file(&work, "v.txt", "1.0\n", "version");
+    run(&work, &ops::flow_finish("release", "1.0")).expect("finish release");
+    assert_eq!(git(&work, &["tag"]), "1.0");
+    assert_eq!(git(&work, &["show", "main:v.txt"]), "1.0");
+}
+
+#[test]
+fn discard_and_unstage_take_names_literally() {
+    let (_tmp, work) = fixture();
+    for name in ["[id].tsx", "i.tsx"] {
+        commit_file(&work, name, "old\n", name);
+    }
+    for name in ["[id].tsx", "i.tsx"] {
+        std::fs::write(work.join(name), "new\n").expect("write");
+    }
+    // As a glob, "[id].tsx" names i.tsx and not itself.
+    git(&work, &["add", "-A"]);
+    GitEngine::unstage_file(&work, "[id].tsx").expect("unstage");
+    assert_eq!(git(&work, &["diff", "--cached", "--name-only"]), "i.tsx");
+    git(&work, &["reset", "-q"]);
+    GitEngine::discard_file(&work, "[id].tsx").expect("discard");
+    let read = |name: &str| std::fs::read_to_string(work.join(name)).expect("read");
+    assert_eq!(read("[id].tsx"), "old\n");
+    assert_eq!(read("i.tsx"), "new\n", "another file must not be touched");
+    // A new file leaves the index and stays on disk.
+    std::fs::write(work.join("n.txt"), "n\n").expect("write");
+    git(&work, &["add", "n.txt"]);
+    GitEngine::unstage_file(&work, "n.txt").expect("unstage new");
+    assert_eq!(git(&work, &["status", "--porcelain", "n.txt"]), "?? n.txt");
+}
+
+#[test]
+fn discard_refuses_a_conflicted_file() {
+    let (_tmp, work) = fixture();
+    git(&work, &["checkout", "-q", "-b", "other"]);
+    commit_file(&work, "a.txt", "theirs\n", "theirs");
+    git(&work, &["checkout", "-q", "main"]);
+    commit_file(&work, "b.txt", "b\n", "b");
+    commit_file(&work, "a.txt", "ours\n", "ours");
+    assert!(run(&work, &["merge".into(), "other".into()]).is_err());
+    std::fs::write(work.join("a.txt"), "half resolved by hand\n").expect("write");
+    std::fs::write(work.join("b.txt"), "edited\n").expect("write");
+    assert!(GitEngine::discard_paths(&work, &["b.txt", "a.txt"]).is_err());
+    let read = |name: &str| std::fs::read_to_string(work.join(name)).expect("read");
+    assert_eq!(read("a.txt"), "half resolved by hand\n");
+    assert_eq!(read("b.txt"), "edited\n", "nothing is discarded on refusal");
+}

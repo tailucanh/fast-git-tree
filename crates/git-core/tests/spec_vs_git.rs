@@ -5,7 +5,7 @@
 //! compares the engine's log, refs, status and diff stats with git's own plumbing output.
 //! Skips (passes with a note) when no `git` executable is available.
 
-use git_core::{FileChangeKind, GitEngine, RefKind};
+use git_core::{FileChangeKind, GitEngine, LogQuery, RefKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
@@ -142,7 +142,7 @@ fn engine_matches_git_cli() {
         return;
     }
     let (_tmp, work) = build_fixture();
-    let snap = GitEngine::load_snapshot(&work, 10_000, None).expect("snapshot");
+    let snap = GitEngine::load_snapshot(&work, &LogQuery::all(10_000)).expect("snapshot");
 
     // 1. Log: same commits with the same parents, every commit listed before its parents.
     let mut expected: BTreeMap<String, Vec<String>> = BTreeMap::new();
