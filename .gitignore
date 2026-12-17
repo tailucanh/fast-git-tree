@@ -2,3 +2,10 @@
 *.pdb
 .vscode/
 .idea/
+
+# Parts of the vendored crates the build does not need.
+vendor/*/benches/
+vendor/*/examples/
+vendor/*/.cargo*
+vendor/*/Cargo.lock
+vendor/*/Cargo.toml.orig

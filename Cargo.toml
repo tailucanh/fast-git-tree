@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor"]
 members = [
     "crates/git-core",
     "crates/gui",
@@ -21,3 +22,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Text drawn by DirectWrite with ClearType; see vendor/README.md.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }
+egui_glow = { path = "vendor/egui_glow" }

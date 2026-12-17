@@ -588,7 +588,7 @@ pub fn tab_strip(ui: &mut Ui, f: &Frame<'_>, strip: &mut TabStrip, cmds: &mut Ve
     const CLOSE_W: f32 = 26.0;
     let p = f.p;
     let rect = ui.max_rect();
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(14.0);
     let mut items: Vec<TabItem> = Vec::new();
     let mut push = |title: String, badge: String, index| {
         let g = elided(ui, &title, font.clone(), p.text_primary, 260.0);

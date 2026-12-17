@@ -79,7 +79,7 @@ pub fn small_button(ui: &mut Ui, rect: Rect, text: &str, p: &AppPalette) -> egui
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(11.5),
+        FontId::proportional(12.0),
         p.text_primary,
     );
     resp
@@ -95,7 +95,7 @@ pub fn count_badge(painter: &egui::Painter, top_left: Pos2, count: usize, p: &Ap
     } else {
         count.to_string()
     };
-    let galley = painter.layout_no_wrap(text, fonts::bold(9.5), Color32::WHITE);
+    let galley = painter.layout_no_wrap(text, fonts::bold(10.0), Color32::WHITE);
     let w = (galley.size().x + 9.0).max(17.0);
     let rect = Rect::from_min_size(top_left, Vec2::new(w, 12.0));
     painter.rect_filled(rect, 6.0, p.title_bg);
@@ -223,8 +223,8 @@ pub fn placeholder(ui: &mut Ui, text: &str, p: &AppPalette) {
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(15.0),
-        p.text_muted.gamma_multiply(0.8),
+        FontId::proportional(16.0),
+        p.text_faint,
     );
     ui.allocate_rect(rect, Sense::hover());
 }

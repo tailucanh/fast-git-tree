@@ -332,8 +332,7 @@ fn commit_row(
             RefKind::Tag => (Icon::Tag, p.tag_bg),
             RefKind::LocalBranch | RefKind::RemoteBranch => (Icon::Branch, p.branch_local_bg),
         };
-        let name_font = FontId::proportional(FONT - 0.5);
-        let g = elided(ui, &r.name, name_font, p.text_primary, 220.0);
+        let g = elided(ui, &r.name, fonts::label(), p.strong_fg, 220.0);
         let w = 18.0 + g.size().x + 10.0;
         if x + w > limit && k > 0 {
             let more = Rect::from_center_size(Pos2::new(x + 9.0, y), Vec2::new(18.0, 13.0));
@@ -363,7 +362,7 @@ fn commit_row(
         let cap = Rect::from_min_size(chip.min, Vec2::new(16.0, 15.0));
         painter.rect_filled(cap, 2.0, bg);
         icons::paint(&painter, cap.shrink(2.5), icon, Color32::WHITE);
-        painter.galley(Pos2::new(x + 21.0, y - g.size().y * 0.5), g, p.text_primary);
+        painter.galley(Pos2::new(x + 21.0, y - g.size().y * 0.5), g, p.strong_fg);
         x = chip.right() + 6.0;
     }
     let cell = |x0: f32, x1: f32, text: &str| {

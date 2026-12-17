@@ -19,7 +19,7 @@ use crate::widgets;
 use crate::working::{self, Composer, WorkingPane};
 use chrono::Local;
 use crossbeam_channel::{Receiver, bounded, unbounded};
-use egui::{Align, FontId, Layout, RichText, ScrollArea, Vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Vec2};
 use git_core::{
     COMMITTED_THEN_FAILED, CancelSource, GitCoreError, GitEngine, LogQuery, LogScope, OutputSink,
     RepoSnapshot, RepoWatcher, RepoWorker, WatchEvent, WorkerResponse,
@@ -1163,7 +1163,7 @@ impl FastGitTreeApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for line in &self.activity_log {
-                            let text = RichText::new(line).font(FontId::monospace(11.5));
+                            let text = RichText::new(line).font(crate::fonts::code());
                             ui.label(text.color(p.text_muted));
                         }
                     });
@@ -1181,7 +1181,7 @@ impl FastGitTreeApp {
             let closed = sheet(ctx, p, top, 620.0, &title, Some(()), |ui| {
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let text = RichText::new(text.trim_end()).font(FontId::monospace(12.0));
+                    let text = RichText::new(text.trim_end()).font(crate::fonts::code());
                     ui.add(egui::Label::new(text).wrap());
                 });
                 let mut out = None;
@@ -1381,7 +1381,7 @@ impl FastGitTreeApp {
         }
         bench.samples.push((ui_ms, dt_ms));
         let n = bench.samples.len();
-        let span = rows as f32 * 18.0;
+        let span = tab.history.diff.content_height();
         tab.history.diff.forced_offset = Some((n as f32 * 54.0) % span.max(1.0));
         if n >= BENCH_FRAMES {
             bench.done = true;
@@ -1418,7 +1418,7 @@ impl eframe::App for FastGitTreeApp {
 
 /// The last line git printed, or all of them.
 fn progress_output(ui: &mut egui::Ui, p: &AppPalette, output: &Output, full: bool) {
-    let font = FontId::monospace(11.5);
+    let font = crate::fonts::code();
     let label = |line: &str| {
         let text = RichText::new(line).font(font.clone()).color(p.text_muted);
         egui::Label::new(text).truncate()

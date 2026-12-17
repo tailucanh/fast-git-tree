@@ -4,18 +4,18 @@
 use crate::app::Cx;
 use crate::commands::Cmd;
 use crate::diff_view::append_code;
-use crate::fonts;
+use crate::fonts::{self, GalleyKey};
 use crate::log_table::{LogSel, short_date};
 use crate::theme::AppPalette;
 use crate::widgets::{double_clicked, header_bar, placeholder, text_at};
 use egui::text::LayoutJob;
-use egui::{Align, Color32, FontId, Galley, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Vec2};
+use egui::{Align, FontId, Galley, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Vec2};
 use git_core::{Blame, RepoWorker, SearchKind};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-const ROW_H: f32 = 18.0;
+const ROW_H: f32 = 16.0;
 /// Commit id, author, date and line number, left of the code.
 const COLUMNS: [f32; 4] = [64.0, 130.0, 118.0, 48.0];
 const MAX_CACHED_GALLEYS: usize = 4_000;
@@ -40,7 +40,7 @@ pub struct BlameView {
     shaded: Vec<bool>,
     max_chars: usize,
     galleys: HashMap<usize, Arc<Galley>>,
-    galley_key: Option<Color32>,
+    galley_key: Option<GalleyKey>,
 }
 
 impl BlameView {
@@ -190,13 +190,14 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
         });
     });
 
-    if view.galley_key != Some(p.bg_panel) {
+    let key = GalleyKey::new(ui, p);
+    if view.galley_key.as_ref() != Some(&key) {
         view.galleys.clear();
-        view.galley_key = Some(p.bg_panel);
+        view.galley_key = Some(key);
     }
     let all = ui.available_rect_before_wrap();
     ui.painter().rect_filled(all, 0.0, p.bg_card);
-    let font = FontId::monospace(12.0);
+    let font = fonts::code();
     let char_w = ui.fonts(|f| f.glyph_width(&font, '0'));
     let gutter: f32 = COLUMNS.iter().sum();
     let content_w = gutter + view.max_chars as f32 * char_w + 24.0;
@@ -249,23 +250,23 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
                 } else {
                     ("", "Not committed yet", String::new())
                 };
-                let small = FontId::proportional(11.5);
+                let small = FontId::proportional(12.0);
                 let cells = [
-                    (id, FontId::monospace(11.5), p.accent),
+                    (id, fonts::code(), p.accent),
                     (author, small.clone(), p.text_primary),
                     (date.as_str(), small, p.text_muted),
                 ];
                 let mut x = clip.left() + 6.0;
                 for ((text, font, color), w) in cells.into_iter().zip(COLUMNS) {
                     // The baseline of the interface font is a little lower.
-                    let dy = if x > clip.left() + 6.0 { 1.0 } else { 0.0 };
-                    let at = Pos2::new(x, y - dy);
+                    let dy = if x > clip.left() + 6.0 { -1.0 } else { 1.0 };
+                    let at = Pos2::new(x, y + dy);
                     text_at(ui, &painter, at, text, font, color, w - 8.0);
                     x += w;
                 }
             }
             painter.text(
-                Pos2::new(code.left() - 10.0, y),
+                Pos2::new(code.left() - 10.0, y + 1.0),
                 egui::Align2::RIGHT_CENTER,
                 row + 1,
                 font.clone(),
@@ -274,7 +275,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
             let galley = match galleys.get(&row) {
                 Some(g) => Arc::clone(g),
                 None => {
-                    let g = code_galley(ui, &l.content, &l.spans, p, &font);
+                    let g = code_galley(ui, &l.content, &l.spans, p);
                     if galleys.len() >= MAX_CACHED_GALLEYS {
                         galleys.clear();
                     }
@@ -282,7 +283,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
                     g
                 }
             };
-            let at = Pos2::new(block.left() + gutter, y - galley.size().y * 0.5);
+            let at = Pos2::new(block.left() + gutter, y + 1.0 - galley.size().y * 0.5);
             code_painter.galley(at, galley, p.text_primary);
         }
         painter.vline(code.left() - 4.0, clip.y_range(), line);
@@ -294,10 +295,9 @@ fn code_galley(
     text: &str,
     spans: &[git_core::SyntaxSpan],
     p: &AppPalette,
-    font: &FontId,
 ) -> Arc<Galley> {
     let mut job = LayoutJob::default();
-    append_code(&mut job, text, spans, p, font, p.text_primary);
+    append_code(&mut job, text, spans, p, p.text_primary);
     ui.fonts(|f| f.layout_job(job))
 }
 

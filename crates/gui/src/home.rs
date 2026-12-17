@@ -287,7 +287,7 @@ impl HomePage {
                         Pos2::new(x, y2),
                         Align2::LEFT_CENTER,
                         sync.trim_end(),
-                        FontId::proportional(11.5),
+                        FontId::proportional(12.0),
                         palette.text_primary,
                     );
                     x = r.right() + 8.0;
@@ -299,7 +299,7 @@ impl HomePage {
                     Pos2::new(x, y2),
                     Align2::LEFT_CENTER,
                     e,
-                    FontId::proportional(11.5),
+                    FontId::proportional(12.0),
                     palette.diff_del_fg,
                 );
                 x = r.right() + 8.0;
@@ -309,7 +309,7 @@ impl HomePage {
                     Pos2::new(x, y2),
                     Align2::LEFT_CENTER,
                     "…",
-                    FontId::proportional(11.5),
+                    FontId::proportional(12.0),
                     palette.text_muted,
                 );
                 x = r.right() + 8.0;
@@ -319,7 +319,7 @@ impl HomePage {
             Pos2::new(x, y2),
             Align2::LEFT_CENTER,
             path.display().to_string(),
-            FontId::proportional(11.5),
+            FontId::proportional(12.0),
             palette.text_muted,
         );
 

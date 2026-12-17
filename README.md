@@ -19,7 +19,8 @@ Bản Windows 64-bit nằm ở trang [Releases](https://github.com/tailucanh/fas
 | Crate | Vai trò |
 |---|---|
 | `crates/git-core` | Thư viện + CLI `git-core`. Đọc status/log/refs/stash/diff **trong tiến trình** qua libgit2 (`git2`, vendored), gần như không spawn `git.exe` để đọc (ngoại lệ: tìm commit ở trang Search và Blame). Stage/unstage/discard cũng chạy trong tiến trình. Commit, branch, merge, rebase, tag, stash, reset, fetch/pull/push gọi `git.exe`, nên hook, ký commit và credential helper chạy như trên dòng lệnh. |
-| `crates/gui` | App `fast-git-tree` (egui/eframe): commit log ảo hoá + graph vẽ bằng painter (chỉ các dòng trong viewport), diff viewer ảo hoá có stage/unstage/discard từng hunk hoặc từng dòng. Font kiểu SourceTree: Segoe UI cho giao diện, Consolas cho code (đọc từ `%WINDIR%\Fonts`, thiếu thì dùng font mặc định của egui). |
+| `crates/gui` | App `fast-git-tree` (egui/eframe): commit log ảo hoá + graph vẽ bằng painter (chỉ các dòng trong viewport), diff viewer ảo hoá có stage/unstage/discard từng hunk hoặc từng dòng. Chữ giống SourceTree: Segoe UI cho giao diện, Verdana cho chi tiết commit, Consolas cho code (đọc từ `%WINDIR%\Fonts`, thiếu thì dùng font mặc định của egui). |
+| `vendor/` | Bản sửa của `epaint` và `egui_glow` 0.31.1 (MIT): trên Windows chữ được vẽ bằng DirectWrite với ClearType và hinting như các app WPF. Đã sửa gì, vì sao: [vendor/README.md](vendor/README.md). |
 
 Các module trong `git-core`:
 
@@ -61,7 +62,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Workspace đặt `unsafe_code = "forbid"`. Không dùng `todo!`/`unimplemented!`, không `unwrap`/`expect` ngoài test.
+Workspace đặt `unsafe_code = "forbid"` (trừ `vendor/`, nơi gọi DirectWrite và OpenGL). Không dùng `todo!`/`unimplemented!`, không `unwrap`/`expect` ngoài test.
 
 `crates/git-core/tests/spec_vs_git.rs` là spec check: dựng repo thật bằng `git.exe` (merge, tag annotated, remote ahead/behind, rename, xoá, untracked, tên file tiếng Việt có dấu cách) rồi đối chiếu log/parents, refs, ahead/behind, status (`--porcelain=v1 -z`), numstat từng commit (`-M`) và diff working tree với output của `git`.
 

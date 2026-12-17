@@ -8,6 +8,7 @@ Giao diện mới theo bố cục SourceTree, và những lệnh git còn thiế
 
 - Bố cục theo SourceTree: menu trên thanh tiêu đề, tab repo, toolbar, sidebar Branches / Tags / Remotes / Stashes, giao diện sáng và tối.
 - Hộp thoại cho Branch, Merge, Push, Pull, Fetch, Stash, Tag, Reset, Git-flow, Clone; rebase, cherry-pick và revert từ menu chuột phải của commit; thanh Continue / Abort khi merge hoặc rebase dở dang.
+- Chữ giống SourceTree: cùng font, cỡ, màu, và cùng cách vẽ của Windows (ClearType, hinting). Diff xếp dòng sát như SourceTree, số dòng đứng yên khi cuộn ngang, dấu cách hiện thành chấm mờ. Hiện được chữ Trung, Nhật, Hàn.
 - **Blame**: ai sửa dòng nào, ở commit nào; xem tiếp file trước commit đó.
 - **Interactive rebase**: sắp xếp lại, sửa message, gộp, xoá, hoặc dừng lại để sửa từng commit.
 - Xem output của `git` trong lúc lệnh đang chạy.

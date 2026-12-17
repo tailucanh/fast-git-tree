@@ -3,7 +3,7 @@
 //! Cost per frame is proportional to the rows on screen, never to the size of the diff:
 //! * rows are `(file, hunk, line)` indices into shared `Arc<DiffFile>`s (nothing is copied);
 //! * only the rows in the viewport are touched, and each row's text is laid out once into a
-//!   cached galley (line numbers, +/- marker and highlighted code in one galley);
+//!   cached galley (+/- marker and highlighted code in one galley);
 //! * rows are painted directly; the only widgets are the buttons on hunk/file header rows.
 //!
 //! Syntax spans come precomputed from the worker thread (`git_core::syntax`).
@@ -12,6 +12,7 @@
 //! range, Ctrl+click to toggle one line, Esc to clear. The hunk's buttons then act on the
 //! selected lines only. A selection stays inside one hunk.
 
+use crate::fonts::{self, GalleyKey};
 use crate::icons;
 use crate::theme::AppPalette;
 use crate::widgets;
@@ -68,19 +69,24 @@ enum RowRef {
     Line(u32, u32, u32),
 }
 
-const ROW_H: f32 = 18.0;
-const CODE_FONT: f32 = 12.0;
+const FILE_H: f32 = 29.0;
+const HUNK_H: f32 = 24.0;
+const LINE_H: f32 = 13.0;
 /// Galleys kept before the cache is dropped and rebuilt from what is visible.
 const MAX_CACHED_GALLEYS: usize = 6_000;
 
 pub struct VirtualDiffView {
     files: Vec<Arc<DiffFile>>,
     rows: Vec<RowRef>,
+    /// Top of each row, then the bottom of the last one.
+    tops: Vec<f32>,
     /// Widest line in bytes (an upper bound on chars) for the horizontal scroll extent.
     max_chars: usize,
+    /// Digits of the largest line number.
+    digits: usize,
     galleys: HashMap<usize, Arc<Galley>>,
-    /// Palette the cached galleys were coloured with.
-    galley_key: Option<Color32>,
+    /// What the cached galleys were made with.
+    galley_key: Option<GalleyKey>,
     /// Row under the pointer when the context menu opened.
     menu_row: Option<usize>,
     selection: Option<LineSelection>,
@@ -98,6 +104,7 @@ impl VirtualDiffView {
     pub fn new(files: Vec<Arc<DiffFile>>, only: Option<&[usize]>, id_salt: &'static str) -> Self {
         let mut rows = Vec::new();
         let mut max_chars = 0usize;
+        let mut last_line = 0u32;
         for (fi, f) in files.iter().enumerate() {
             if only.is_some_and(|o| !o.contains(&fi)) {
                 continue;
@@ -108,16 +115,31 @@ impl VirtualDiffView {
                 let hi = u32::try_from(hi).unwrap_or(u32::MAX);
                 rows.push(RowRef::Hunk(fi, hi));
                 max_chars = max_chars.max(h.header.len());
+                let end = (h.old_start + h.old_lines).max(h.new_start + h.new_lines);
+                last_line = last_line.max(end.saturating_sub(1));
                 for (li, l) in h.lines.iter().enumerate() {
                     rows.push(RowRef::Line(fi, hi, u32::try_from(li).unwrap_or(u32::MAX)));
                     max_chars = max_chars.max(l.content.len());
                 }
             }
         }
+        let mut tops = Vec::with_capacity(rows.len() + 1);
+        let mut top = 0.0;
+        tops.push(top);
+        for row in &rows {
+            top += match row {
+                RowRef::File(_) => FILE_H,
+                RowRef::Hunk(..) => HUNK_H,
+                RowRef::Line(..) => LINE_H,
+            };
+            tops.push(top);
+        }
         Self {
             files,
             rows,
+            tops,
             max_chars,
+            digits: last_line.to_string().len(),
             galleys: HashMap::new(),
             galley_key: None,
             menu_row: None,
@@ -129,6 +151,16 @@ impl VirtualDiffView {
 
     pub fn row_count(&self) -> usize {
         self.rows.len()
+    }
+
+    pub fn content_height(&self) -> f32 {
+        self.tops.last().copied().unwrap_or(0.0)
+    }
+
+    /// The row at `y`, counted from the top of the first one.
+    fn row_at(&self, y: f32) -> usize {
+        let below = self.tops.partition_point(|&top| top <= y);
+        below.saturating_sub(1).min(self.rows.len() - 1)
     }
 
     fn file(&self, fi: u32) -> Option<&DiffFile> {
@@ -254,7 +286,6 @@ impl VirtualDiffView {
         if let Some(g) = self.galleys.get(&row) {
             return Arc::clone(g);
         }
-        let font = FontId::monospace(CODE_FONT);
         let job = match self.rows[row] {
             RowRef::File(fi) => self
                 .file(fi)
@@ -270,14 +301,14 @@ impl VirtualDiffView {
                     };
                     let end = start + n.saturating_sub(1);
                     let text = format!("Hunk {} : Lines {start}-{end}", hi + 1);
-                    let small = FontId::proportional(11.5);
+                    let small = FontId::proportional(11.0);
                     job.append(&text, 0.0, fmt(&small, palette.text_muted));
                 }
                 job
             }
             RowRef::Line(fi, hi, li) => self
                 .line(fi, hi, li)
-                .map(|l| line_job(l, palette, &font))
+                .map(|l| line_job(l, palette))
                 .unwrap_or_default(),
         };
         let galley = ui.fonts(|f| f.layout_job(job));
@@ -292,7 +323,7 @@ impl VirtualDiffView {
         &self,
         ui: &mut egui::Ui,
         row: usize,
-        top: f32,
+        rect: Rect,
         visible_right: f32,
         palette: &AppPalette,
         mode: DiffMode,
@@ -300,8 +331,8 @@ impl VirtualDiffView {
         // Buttons from the right end of the row; `n` is the slot of the button.
         let slot = |w: f32, n: f32| {
             Rect::from_min_size(
-                Pos2::new(visible_right - 6.0 - w * n, top + 1.0),
-                Vec2::new(w - 5.0, ROW_H - 2.0),
+                Pos2::new(visible_right - 6.0 - w * n, rect.center().y - 9.0),
+                Vec2::new(w - 5.0, 19.0),
             )
         };
         let mut button =
@@ -378,16 +409,20 @@ impl VirtualDiffView {
             widgets::placeholder(ui, "Select a file to view the diff", palette);
             return None;
         }
-        if self.galley_key != Some(palette.bg_panel) {
+        let key = GalleyKey::new(ui, palette);
+        if self.galley_key.as_ref() != Some(&key) {
             self.galleys.clear();
-            self.galley_key = Some(palette.bg_panel);
+            self.galley_key = Some(key);
         }
 
         let mut action: Option<DiffAction> = None;
-        let char_w = ui.fonts(|f| f.glyph_width(&FontId::monospace(CODE_FONT), '0'));
-        // Two 5-digit line numbers, spaces and the +/- marker, then the code.
-        let gutter_chars = 14.0;
-        let content_w = (gutter_chars + self.max_chars as f32) * char_w + 24.0;
+        let code = fonts::code();
+        let char_w = ui.fonts(|f| f.glyph_width(&code, '0'));
+        // The old and the new line number; they stay in place while the code scrolls sideways.
+        let number_w = (self.digits as f32 * char_w + 18.0).round();
+        let gutter = 2.0 * number_w + 3.0;
+        // The marker between two spaces, then the code.
+        let content_w = gutter + (3.0 + self.max_chars as f32) * char_w + 24.0;
 
         let selectable = mode != DiffMode::Commit;
         if selectable && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -403,15 +438,11 @@ impl VirtualDiffView {
 
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            area.show_rows(ui, ROW_H, self.rows.len(), |ui, range| {
+            area.show_viewport(ui, |ui, viewport| {
                 let width = ui.available_width().max(content_w);
-                let height = ROW_H * range.len() as f32;
-                let (block, resp) =
-                    ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
-                let row_at = |y: f32| {
-                    let k = ((y - block.top()) / ROW_H).floor().max(0.0) as usize;
-                    (range.start + k).min(range.end.saturating_sub(1))
-                };
+                let size = Vec2::new(width, self.content_height());
+                let (block, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                let range = self.row_at(viewport.min.y)..self.row_at(viewport.max.y) + 1;
                 if selectable {
                     let modifiers = crate::file_tree::click_modifiers(ui);
                     // A drag selects from the row it was pressed on, not where it is now.
@@ -423,78 +454,110 @@ impl VirtualDiffView {
                         None
                     };
                     if let Some(pos) = pressed_at {
-                        self.click_row(row_at(pos.y), modifiers);
+                        self.click_row(self.row_at(pos.y - block.top()), modifiers);
                     } else if resp.dragged()
                         && let Some(pos) = resp.interact_pointer_pos()
                         && let Some(anchor) = self.selection.as_ref().map(|s| s.anchor)
                     {
-                        self.select_range(anchor, row_at(pos.y));
+                        self.select_range(anchor, self.row_at(pos.y - block.top()));
                         // Keep extending past the edge of the viewport.
                         let clip = ui.clip_rect();
-                        if pos.y < clip.top() + ROW_H || pos.y > clip.bottom() - ROW_H {
+                        if pos.y < clip.top() + LINE_H || pos.y > clip.bottom() - LINE_H {
                             ui.scroll_to_rect(Rect::from_center_size(pos, Vec2::splat(1.0)), None);
                         }
                     }
                 }
-                let visible_right = ui.clip_rect().right().min(block.right());
+                let clip = ui.clip_rect();
+                let visible_right = clip.right().min(block.right());
                 let painter = ui.painter().clone();
+                let code_left = clip.left() + gutter;
+                let code_clip = Rect::from_min_max(Pos2::new(code_left, clip.top()), clip.max);
+                let code_painter = painter.with_clip_rect(code_clip);
+                let line = egui::Stroke::new(1.0_f32, palette.border);
 
-                for (k, row) in range.clone().enumerate() {
-                    let top = block.top() + k as f32 * ROW_H;
-                    let rect =
-                        Rect::from_min_size(Pos2::new(block.left(), top), Vec2::new(width, ROW_H));
-                    let bg = match self.rows[row] {
-                        RowRef::File(_) => Some(palette.bg_panel),
-                        RowRef::Hunk(..) => None,
-                        RowRef::Line(fi, hi, li) => match self.line(fi, hi, li).map(|l| l.kind) {
-                            Some(DiffLineKind::Addition) => Some(palette.diff_add_bg),
-                            Some(DiffLineKind::Deletion) => Some(palette.diff_del_bg),
-                            _ => None,
-                        },
-                    };
-                    if let Some(bg) = bg {
-                        painter.rect_filled(rect, 0.0, bg);
-                    }
-                    if self.is_selected(row) {
-                        painter.rect_filled(rect, 0.0, palette.diff_selected_bg);
-                        painter.rect_filled(
-                            Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)),
-                            0.0,
-                            palette.accent,
-                        );
-                    }
-                    let line = egui::Stroke::new(1.0_f32, palette.border);
-                    let mut left = rect.left() + 4.0;
+                for row in range {
+                    let (top, bottom) = (self.tops[row], self.tops[row + 1]);
+                    let rect = Rect::from_x_y_ranges(
+                        clip.left()..=visible_right,
+                        block.top() + top..=block.top() + bottom,
+                    );
+                    let galley = self.row_galley(ui, row, palette);
+                    let y = rect.center().y - galley.size().y * 0.5;
                     match self.rows[row] {
                         RowRef::File(fi) => {
+                            painter.rect_filled(rect, 0.0, palette.bg_panel);
                             if let Some(kind) = self.file(fi).map(|f| f.kind) {
                                 let at = Pos2::new(rect.left() + 12.0, rect.center().y);
                                 let color = palette.change_badge_color(kind);
                                 icons::paint_change(&painter, at, kind, color);
                             }
-                            left += 18.0;
+                            if row > 0 {
+                                painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                            }
                             painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+                            let at = Pos2::new(rect.left() + 22.0, y);
+                            painter.galley(at, galley, palette.text_primary);
                         }
-                        RowRef::Hunk(..) => {
-                            painter.hline(rect.x_range(), rect.top() + 0.5, line);
-                            left += char_w * 12.0;
+                        RowRef::Hunk(_, hi) => {
+                            if hi > 0 {
+                                painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                            }
+                            painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+                            let at = Pos2::new(code_left + 5.0, y);
+                            painter.galley(at, galley, palette.text_primary);
                         }
-                        RowRef::Line(..) => {}
+                        RowRef::Line(fi, hi, li) => {
+                            let Some(l) = self.line(fi, hi, li) else {
+                                continue;
+                            };
+                            let y = y + 1.0;
+                            let bg = match l.kind {
+                                DiffLineKind::Addition => Some(palette.diff_add_bg),
+                                DiffLineKind::Deletion => Some(palette.diff_del_bg),
+                                _ => None,
+                            };
+                            if let Some(bg) = bg {
+                                code_painter.rect_filled(rect, 0.0, bg);
+                            }
+                            if self.is_selected(row) {
+                                painter.rect_filled(rect, 0.0, palette.diff_selected_bg);
+                                let mark = Rect::from_min_size(rect.min, Vec2::new(3.0, LINE_H));
+                                painter.rect_filled(mark, 0.0, palette.accent);
+                            }
+                            for (k, n) in [l.old_lineno, l.new_lineno].into_iter().enumerate() {
+                                if let Some(n) = n {
+                                    let x = rect.left() + 3.0 + k as f32 * number_w;
+                                    painter.text(
+                                        Pos2::new(x, y),
+                                        egui::Align2::LEFT_TOP,
+                                        n,
+                                        code.clone(),
+                                        palette.text_faint,
+                                    );
+                                }
+                            }
+                            let at = Pos2::new(block.left() + gutter + 1.0, y);
+                            code_painter.galley(at, galley, palette.text_primary);
+                        }
                     }
-                    let galley = self.row_galley(ui, row, palette);
-                    let text_pos = Pos2::new(left, top + (ROW_H - galley.size().y) * 0.5);
-                    painter.galley(text_pos, galley, palette.text_primary);
+                    if !matches!(self.rows[row], RowRef::File(_)) {
+                        painter.vline(code_left - 0.5, rect.y_range(), line);
+                    }
 
-                    let clicked = self.header_buttons(ui, row, top, visible_right, palette, mode);
+                    let clicked = self.header_buttons(ui, row, rect, visible_right, palette, mode);
                     if clicked.is_some() {
                         action = clicked;
                     }
+                }
+                let end = block.top() + self.content_height();
+                if end < clip.bottom() && matches!(self.rows.last(), Some(RowRef::Line(..))) {
+                    painter.vline(code_left - 0.5, end..=clip.bottom(), line);
                 }
 
                 if resp.secondary_clicked()
                     && let Some(pos) = resp.interact_pointer_pos()
                 {
-                    self.menu_row = Some(row_at(pos.y));
+                    self.menu_row = Some(self.row_at(pos.y - block.top()));
                 }
                 resp.context_menu(|ui| {
                     if let Some(s) = self.selection.as_ref()
@@ -556,7 +619,7 @@ fn fmt(font: &FontId, color: Color32) -> TextFormat {
 
 fn file_header_job(f: &DiffFile, palette: &AppPalette) -> LayoutJob {
     let font = FontId::proportional(12.0);
-    let small = FontId::proportional(11.5);
+    let small = FontId::proportional(11.0);
     let mut job = LayoutJob::default();
     job.append(&f.display_path, 2.0, fmt(&font, palette.text_primary));
     if let Some(old) = f.old_path.as_deref().filter(|o| *o != f.display_path) {
@@ -596,58 +659,57 @@ fn file_header_job(f: &DiffFile, palette: &AppPalette) -> LayoutJob {
     job
 }
 
-fn line_job(line: &DiffLine, palette: &AppPalette, font: &FontId) -> LayoutJob {
+fn line_job(line: &DiffLine, palette: &AppPalette) -> LayoutJob {
     let mut job = LayoutJob::default();
-    let num = |n: Option<u32>| n.map_or_else(|| "     ".to_string(), |n| format!("{n:>5}"));
-    job.append(
-        &format!("{} {} ", num(line.old_lineno), num(line.new_lineno)),
-        0.0,
-        fmt(font, palette.text_muted),
-    );
-    let (marker, marker_color) = match line.kind {
-        DiffLineKind::Addition => ("+ ", palette.diff_add_fg),
-        DiffLineKind::Deletion => ("- ", palette.diff_del_fg),
-        DiffLineKind::Context | DiffLineKind::Header | DiffLineKind::BinaryOrMeta => {
-            ("  ", palette.text_muted)
-        }
+    let (marker, base) = match line.kind {
+        DiffLineKind::Addition => (" + ", palette.text_primary),
+        DiffLineKind::Deletion => (" - ", palette.text_primary),
+        DiffLineKind::Context | DiffLineKind::Header => ("   ", palette.text_primary),
+        DiffLineKind::BinaryOrMeta => ("   ", palette.text_muted),
     };
-    job.append(marker, 0.0, fmt(font, marker_color));
-
-    let base = if line.kind == DiffLineKind::BinaryOrMeta {
-        palette.text_muted
-    } else {
-        palette.text_primary
-    };
-    append_code(&mut job, &line.content, &line.spans, palette, font, base);
+    append_code(&mut job, marker, &[], palette, base);
+    append_code(&mut job, &line.content, &line.spans, palette, base);
     job
 }
 
-/// Appends `text`, coloured by its syntax spans and with `base` elsewhere.
+/// Appends `text` with a dot for each space.
+fn append_visible(job: &mut LayoutJob, text: &str, color: Color32, blank: Color32) {
+    let font = fonts::code();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let spaces = first == ' ';
+        let end = rest.find(|c| (c == ' ') != spaces);
+        let (run, tail) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = tail;
+        if spaces {
+            job.append(&"·".repeat(run.len()), 0.0, fmt(&font, blank));
+        } else {
+            job.append(run, 0.0, fmt(&font, color));
+        }
+    }
+}
+
+/// Appends a line of code, coloured by its syntax spans and with `base` elsewhere.
 pub fn append_code(
     job: &mut LayoutJob,
     text: &str,
     spans: &[SyntaxSpan],
     palette: &AppPalette,
-    font: &FontId,
     base: Color32,
 ) {
+    let blank = palette.bg_card.lerp_to_gamma(Color32::GRAY, 0.57);
+    let mut append = |text: &str, color| append_visible(job, text, color, blank);
     let mut pos = 0usize;
     for span in spans {
         let (start, end) = (span.start as usize, span.end as usize);
         let (Some(before), Some(token)) = (text.get(pos..start), text.get(start..end)) else {
             continue;
         };
-        if !before.is_empty() {
-            job.append(before, 0.0, fmt(font, base));
-        }
-        job.append(token, 0.0, fmt(font, syntax_color(palette, span.kind)));
+        append(before, base);
+        append(token, syntax_color(palette, span.kind));
         pos = end;
     }
-    if let Some(rest) = text.get(pos..)
-        && !rest.is_empty()
-    {
-        job.append(rest, 0.0, fmt(font, base));
-    }
+    append(text.get(pos..).unwrap_or(""), base);
 }
 
 fn syntax_color(p: &AppPalette, kind: SyntaxKind) -> Color32 {

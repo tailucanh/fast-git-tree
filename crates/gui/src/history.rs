@@ -6,6 +6,7 @@ use crate::commands::Cmd;
 use crate::dialogs;
 use crate::diff_view::{DiffAction, DiffMode, VirtualDiffView};
 use crate::file_tree::{self, FileItem, ListEvent, ListSelection, RowButtons, TreeState};
+use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::layout;
 use crate::log_table::{self, LogEvent, LogOptions, LogSel};
@@ -574,23 +575,28 @@ fn details(
     cx: &mut Cx<'_>,
 ) {
     ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-    ui.spacing_mut().interact_size.y = 14.0;
+    ui.spacing_mut().interact_size.y = 13.0;
     let p = cx.p;
-    let size = 12.0;
     let line = |ui: &mut Ui, label: &str, value: &str| {
         let mut job = LayoutJob::default();
         job.append(
             label,
             2.0,
-            TextFormat::simple(crate::fonts::bold(size), p.text_primary),
+            TextFormat::simple(fonts::details_bold(), p.text_primary),
         );
-        let plain = TextFormat::simple(FontId::proportional(size), p.text_primary);
+        let plain = TextFormat::simple(fonts::details(), p.text_primary);
         job.append(value, 4.0, plain);
         ui.add(egui::Label::new(job).selectable(true));
     };
     let message = |ui: &mut Ui, text: &str| {
-        ui.add_space(12.0);
-        ui.add(egui::Label::new(egui::RichText::new(text.trim_end()).size(size)).wrap());
+        ui.add_space(13.0);
+        let text = egui::RichText::new(text.trim_end()).font(fonts::details());
+        let margin = egui::Margin {
+            left: 2,
+            ..Default::default()
+        };
+        let frame = egui::Frame::new().inner_margin(margin);
+        frame.show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
     };
     match sel {
         Some(LogSel::Stash(oid)) => {
@@ -618,9 +624,10 @@ fn details(
             if !c.parents.is_empty() {
                 ui.horizontal(|ui| {
                     line(ui, "Parents:", "");
+                    ui.add_space(2.0);
                     for parent in &c.parents {
                         let short = &parent[..10.min(parent.len())];
-                        let text = egui::RichText::new(short).size(size);
+                        let text = egui::RichText::new(short).font(fonts::details());
                         if ui.link(text).clicked() {
                             cx.cmds.push(Cmd::Jump(LogSel::Commit(parent.clone())));
                         }

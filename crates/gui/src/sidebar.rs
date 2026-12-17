@@ -297,7 +297,7 @@ pub fn show(ui: &mut Ui, p: &AppPalette, tab: &mut RepoTab, cmds: &mut Vec<Cmd>)
         Pos2::new(rect.left() + 54.0, y),
         egui::Align2::LEFT_CENTER,
         "WORKSPACE",
-        fonts::bold(11.5),
+        fonts::heading(),
         p.text_muted,
     );
     for (view, label) in [
@@ -448,7 +448,7 @@ fn paint_row(
             Pos2::new(rect.left() + 54.0, y),
             egui::Align2::LEFT_CENTER,
             section.title(),
-            fonts::bold(11.5),
+            fonts::heading(),
             p.text_muted,
         );
         return;
@@ -465,13 +465,15 @@ fn paint_row(
         icons::paint_chevron(&painter, mark, !open, p.text_muted);
     }
     let mut font = FontId::proportional(12.0);
+    let mut color = p.text_primary;
     let mut right = rect.right() - 12.0;
     if let Node::Branch(i) = row.node
         && let Some(b) = snap.branches.get(i)
     {
         if b.is_head {
             painter.circle_stroke(mark, 3.2, Stroke::new(2.0_f32, p.icon_dark));
-            font = fonts::bold(12.0);
+            font = fonts::bold_label();
+            color = p.strong_fg;
         }
         for (n, arrow) in [(b.behind, '↓'), (b.ahead, '↑')] {
             if n > 0 {
@@ -488,15 +490,7 @@ fn paint_row(
     }
     let x = rect.left() + 55.0 + indent;
     let at = Pos2::new(x, y);
-    text_at(
-        ui,
-        &painter,
-        at,
-        &row.label,
-        font,
-        p.text_primary,
-        right - x - 4.0,
-    );
+    text_at(ui, &painter, at, &row.label, font, color, right - x - 4.0);
 }
 
 /// Single click: show the commit in the history.

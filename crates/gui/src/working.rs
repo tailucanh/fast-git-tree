@@ -583,7 +583,7 @@ fn composer(ui: &mut Ui, tab: &mut RepoTab, snap: &RepoSnapshot, cx: &mut Cx<'_>
     };
     avatar(ui.painter(), face, &snap.user_name);
     let at = Pos2::new(left, rect.top() + 20.0);
-    let font = fonts::bold(12.5);
+    let font = fonts::bold(14.0);
     text_at(
         ui,
         ui.painter(),
@@ -606,7 +606,16 @@ fn composer(ui: &mut Ui, tab: &mut RepoTab, snap: &RepoSnapshot, cx: &mut Cx<'_>
         Pos2::new(right - 124.0, rect.top() + 9.0),
         Pos2::new(right, rect.top() + 31.0),
     );
-    let resp = ui.put(options, egui::Button::new("Commit options…  ⏷"));
+    let resp = ui.put(options, egui::Button::new(""));
+    ui.painter().text(
+        Pos2::new(options.left() + 8.0, options.center().y),
+        Align2::LEFT_CENTER,
+        "Commit options…",
+        FontId::proportional(12.0),
+        p.text_primary,
+    );
+    let at = Pos2::new(options.right() - 12.0, options.center().y);
+    icons::paint_chevron(ui.painter(), at, false, p.text_primary);
     popup(ui, &resp, "commit_options", |ui| {
         let mut amend = c.amend;
         if ui.checkbox(&mut amend, "Amend latest commit").changed() {
