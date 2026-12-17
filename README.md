@@ -4,11 +4,21 @@ Git client desktop viết bằng Rust thuần (clean-room), bố cục và thao 
 
 Dự án không liên quan tới Atlassian: toàn bộ code và icon là của dự án này, không chứa code hay hình ảnh của SourceTree.
 
+![Màn hình History: đồ thị commit, chi tiết commit và diff](docs/history.png)
+
+| File Status (giao diện tối) | Blame | Interactive rebase |
+|---|---|---|
+| ![File Status](docs/file-status-dark.png) | ![Blame](docs/blame-dark.png) | ![Interactive rebase](docs/rebase.png) |
+
+## Tải về
+
+Bản Windows 64-bit nằm ở trang [Releases](https://github.com/tailucanh/fast-git-tree/releases): tải file zip, giải nén, chạy `fast-git-tree.exe`. Máy cần có [Git for Windows](https://git-scm.com/download/win). File chạy chưa được ký số nên lần đầu Windows SmartScreen có thể cảnh báo. Các thay đổi của từng bản: [CHANGELOG.md](CHANGELOG.md).
+
 ## Kiến trúc
 
 | Crate | Vai trò |
 |---|---|
-| `crates/git-core` | Thư viện + CLI `git-core`. Đọc status/log/refs/stash/diff **trong tiến trình** qua libgit2 (`git2`, vendored), gần như không spawn `git.exe` để đọc (ngoại lệ: tìm commit ở trang Search). Stage/unstage/discard cũng chạy trong tiến trình. Commit, branch, merge, rebase, tag, stash, reset, fetch/pull/push gọi `git.exe`, nên hook, ký commit và credential helper chạy như trên dòng lệnh. |
+| `crates/git-core` | Thư viện + CLI `git-core`. Đọc status/log/refs/stash/diff **trong tiến trình** qua libgit2 (`git2`, vendored), gần như không spawn `git.exe` để đọc (ngoại lệ: tìm commit ở trang Search và Blame). Stage/unstage/discard cũng chạy trong tiến trình. Commit, branch, merge, rebase, tag, stash, reset, fetch/pull/push gọi `git.exe`, nên hook, ký commit và credential helper chạy như trên dòng lệnh. |
 | `crates/gui` | App `fast-git-tree` (egui/eframe): commit log ảo hoá + graph vẽ bằng painter (chỉ các dòng trong viewport), diff viewer ảo hoá có stage/unstage/discard từng hunk hoặc từng dòng. Font kiểu SourceTree: Segoe UI cho giao diện, Consolas cho code (đọc từ `%WINDIR%\Fonts`, thiếu thì dùng font mặc định của egui). |
 
 Các module trong `git-core`:
@@ -19,6 +29,8 @@ Các module trong `git-core`:
 - `graph.rs`: chia làn; làn không dịch chuyển giữa các dòng nên đáy dòng N luôn khớp đỉnh dòng N+1 (có test bất biến trên DAG ngẫu nhiên).
 - `repo.rs`: `GitEngine` (đọc + ghi qua libgit2, đảo patch để unstage/discard hunk).
 - `ops.rs`: dựng tham số `git` cho từng hộp thoại (merge, pull, push, fetch, stash, tag, branch, reset, cherry-pick, revert, giải xung đột, Git-flow). Chỉ dựng lệnh, không chạy, nên test được từng lệnh.
+- `blame.rs`: đọc `git blame --porcelain`, theo được file đổi tên, tô màu cú pháp.
+- `rebase.rs`: danh sách commit rebase được và chạy `git rebase -i` với todo dựng sẵn; sửa message bằng cách tạo bản sao của commit với message mới, nên không cần trình soạn thảo.
 - `partial.rs`: dựng patch chỉ gồm các dòng được chọn trong một hunk (giống `git add -p`): dòng `-` không chọn thành context, dòng `+` không chọn bị bỏ; khi unstage/discard thì làm ngược lại rồi đảo patch. Trong một khối thay đổi, dòng xoá thứ i đi cặp với dòng thêm thứ i để giữ đúng thứ tự dòng. Diff của commit tải trước tối đa `COMMIT_LINE_BUDGET` (30.000 dòng); file vượt ngân sách được liệt kê với `omitted = true` và tải riêng khi người dùng mở.
 - `syntax.rs`: tô màu cú pháp cho 24 ngôn ngữ (Rust, C/C++, C#, Java, Kotlin/Gradle, Go, JS/TS, Python, Ruby, PHP, Shell, PowerShell, SQL, Lua, YAML, TOML/INI, JSON, HTML/XML, CSS, Dart, Swift, Markdown). Lexer theo bảng, không regex, ~124 MB/s; chạy ở luồng read cùng lúc parse diff, nhớ trạng thái comment khối/chuỗi nhiều dòng riêng cho phía cũ và phía mới.
 
@@ -76,9 +88,12 @@ Kết quả trên repo jadx (bản release, Windows 10):
 
 - Cửa sổ tự vẽ: thanh tiêu đề xanh chứa menu (File, Edit, View, Repository, Actions, Tools, Help), dãy tab repo có số commit ahead/behind, toolbar (Commit, Pull, Push, Fetch, Branch, Merge, Stash, Discard, Tag, Git-flow, Remote, Terminal, Explorer, Settings). Có giao diện sáng và tối.
 - **File Status**: Staged / Unstaged, diff theo hunk hoặc theo dòng, ô commit có Amend, push ngay sau commit, bỏ qua hook, sign-off và message cũ.
-- **History**: bảng Graph | Description | Date | Author | Commit (kéo đổi cỡ cột), lọc theo nhánh và tác giả, **Jump to** nhánh/tag/SHA. Chọn dòng *Uncommitted changes* để stage ngay tại đó. Chuột phải một commit: checkout, merge, rebase, tag, branch, reset, revert, cherry-pick, copy SHA.
+- **History**: bảng Graph | Description | Date | Author | Commit (kéo đổi cỡ cột), lọc theo nhánh và tác giả, **Jump to** nhánh/tag/SHA. Chọn dòng *Uncommitted changes* để stage ngay tại đó. Chuột phải một commit: checkout, merge, rebase, interactive rebase, tag, branch, reset, revert, cherry-pick, copy SHA.
+- **Blame** (chuột phải một file > *Blame Selected…*): commit, tác giả và ngày của từng dòng. Click một dòng để xem commit của nó, rồi *Blame Previous Revision* để xem file trước commit đó, *Back* để quay lại; double-click mở commit trong History. Esc để đóng.
+- **Interactive rebase** (chuột phải một commit > *Rebase children of … interactively…*): kéo thả để đổi thứ tự, sửa message, gộp vào commit trước, xoá, hoặc dừng lại để sửa. Có cảnh báo khi trong danh sách có commit đã push.
 - **Search**: tìm theo message, nội dung thay đổi, tác giả hoặc đường dẫn file.
 - Sidebar: Branches, Tags, Remotes, Stashes, đều có menu chuột phải.
+- Lệnh mạng chạy lâu hiện dòng `git` đang in; *Show Full Output* hiện toàn bộ. Các repo đang mở được fetch mỗi 10 phút để số commit cần pull luôn đúng (đổi hoặc tắt ở **Tools > Check Remotes for Updates**); repo cần mật khẩu thì bỏ qua chứ không hỏi, lỗi chỉ ghi vào Command History.
 - Khi merge/rebase/cherry-pick/revert dở dang, một thanh hiện số xung đột cùng nút Continue / Abort. Chuột phải file xung đột: dùng bản "Mine", bản "Theirs", hoặc đánh dấu đã giải. Discard từ chối file đang xung đột để không mất phần đang sửa.
 
 | Phím | Việc | Phím | Việc |
@@ -112,6 +127,6 @@ Trong **File Status**, chọn một file rồi trong diff:
 
 ## Còn lại / gợi ý bước sau
 
-- Chưa có so với SourceTree: blame, interactive rebase, Git LFS, subtree, custom actions, bookmarks sidebar, tạo/áp dụng patch, archive, external diff/merge tool, tạo pull request, tự fetch theo chu kỳ, ảnh Gravatar, hiện output của `git` trong lúc lệnh chạy.
+- Chưa có so với SourceTree: Git LFS, subtree, custom actions, bookmarks sidebar, tạo/áp dụng patch, archive, external diff/merge tool, tạo pull request, ảnh Gravatar.
 - Diff viewer: chưa có chế độ side-by-side, chưa tìm kiếm trong diff. Vùng chọn dòng chỉ nằm trong một hunk.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms); có thể cache theo repo trong luồng read nếu cần nhanh hơn nữa.

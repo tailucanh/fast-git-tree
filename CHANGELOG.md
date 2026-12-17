@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.2.0 - 2026-12-17
+
+Giao diện mới theo bố cục SourceTree, và những lệnh git còn thiếu ở bản đầu.
+
+### Mới
+
+- Bố cục theo SourceTree: menu trên thanh tiêu đề, tab repo, toolbar, sidebar Branches / Tags / Remotes / Stashes, giao diện sáng và tối.
+- Hộp thoại cho Branch, Merge, Push, Pull, Fetch, Stash, Tag, Reset, Git-flow, Clone; rebase, cherry-pick và revert từ menu chuột phải của commit; thanh Continue / Abort khi merge hoặc rebase dở dang.
+- **Blame**: ai sửa dòng nào, ở commit nào; xem tiếp file trước commit đó.
+- **Interactive rebase**: sắp xếp lại, sửa message, gộp, xoá, hoặc dừng lại để sửa từng commit.
+- Xem output của `git` trong lúc lệnh đang chạy.
+- Tự fetch các repo đang mở mỗi 10 phút (đổi hoặc tắt trong Tools > Check Remotes for Updates). Không bao giờ hỏi mật khẩu.
+
+### Sửa
+
+- Discard và Unstage hiểu nhầm tên file như `[id].tsx` là pattern; Discard làm mất phần đang giải xung đột.
+
+## 0.1.0
+
+Bản đầu: status, log có graph, diff, stage từng hunk và từng dòng.

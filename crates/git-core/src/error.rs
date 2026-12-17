@@ -14,7 +14,7 @@ pub enum GitCoreError {
     #[error("{stderr}\n(git exit code {code})")]
     GitCliFailed { code: i32, stderr: String },
 
-    #[error("invalid argument: {0}")]
+    #[error("{0}")]
     InvalidArgument(String),
 
     #[error("cancelled")]
