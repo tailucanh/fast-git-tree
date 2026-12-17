@@ -1,0 +1,47 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds the Windows app and publishes it as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      # No Visual C++ runtime to install: link it into the program.
+      RUSTFLAGS: -C target-feature=+crt-static
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches Cargo.toml
+        run: grep -qx "version = \"${VERSION#v}\"" Cargo.toml
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          name="fast-git-tree-$VERSION-windows-x64"
+          mkdir "$name"
+          cp target/release/fast-git-tree.exe target/release/git-core.exe README.md CHANGELOG.md LICENSE "$name/"
+          7z a "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          # The notes are this version's section of the changelog.
+          awk -v v="## ${VERSION#v}" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$VERSION" fast-git-tree-*.zip fast-git-tree-*.zip.sha256 --verify-tag --title "FastGitTree $VERSION" --notes-file notes.md
