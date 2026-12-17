@@ -466,6 +466,15 @@ fn repository_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     if item(ui, has_remote, "View repository online", None) {
         cmds.push(Cmd::OpenRemotePage);
     }
+    let branch = snap.and_then(|s| s.status.head_branch.clone());
+    if item(
+        ui,
+        has_remote && branch.is_some(),
+        "Create Pull Request…",
+        None,
+    ) {
+        cmds.extend(branch.map(Cmd::PullRequest));
+    }
     ui.separator();
     if item(ui, repo, "Commit…", Some(&COMMIT)) {
         cmds.push(Cmd::StartCommit);

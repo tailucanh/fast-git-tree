@@ -383,6 +383,12 @@ pub fn save_commit_patch(oid: &str, dest: &str) -> Vec<String> {
     out
 }
 
+/// Writes the files of a commit to a `.zip` or `.tar.gz`, in a folder named `folder`.
+pub fn archive(oid: &str, dest: &str, folder: &str) -> Vec<String> {
+    let (prefix, output) = (format!("--prefix={folder}/"), format!("--output={dest}"));
+    args(&["archive", &prefix, &output, oid])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchTarget {
     WorkingCopy,

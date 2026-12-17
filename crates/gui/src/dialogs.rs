@@ -591,6 +591,7 @@ pub fn commit_menu(ui: &mut Ui, c: &CommitEntry, snap: &RepoSnapshot, cmds: &mut
             })
         });
     }
+    entry(ui, "Archive…", &|| Some(Cmd::Archive(c.oid.clone())));
     ui.separator();
     entry(ui, "Copy SHA-1 to Clipboard", &|| {
         Some(Cmd::Copy(c.oid.clone()))

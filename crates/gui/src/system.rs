@@ -113,6 +113,30 @@ pub fn web_url(remote: &str) -> Option<String> {
     (!host.is_empty() && !path.is_empty()).then(|| format!("https://{host}/{path}"))
 }
 
+/// Page for a new pull request from `branch`, on the hosts whose addresses are known.
+pub fn pull_request_url(remote: &str, branch: &str) -> Option<String> {
+    let page = web_url(remote)?;
+    let host = page.strip_prefix("https://")?.split('/').next()?;
+    let mut name = String::new();
+    for b in branch.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_./".contains(&b) {
+            name.push(char::from(b));
+        } else {
+            name.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let path = if host == "github.com" {
+        format!("compare/{name}?expand=1")
+    } else if host == "bitbucket.org" {
+        format!("pull-requests/new?source={name}")
+    } else if host.contains("gitlab") {
+        format!("-/merge_requests/new?merge_request%5Bsource_branch%5D={name}")
+    } else {
+        return None;
+    };
+    Some(format!("{page}/{path}"))
+}
+
 /// `url` without a password or token, for showing on screen.
 pub fn display_url(url: &str) -> String {
     if let Some((scheme, rest)) = url.split_once("://")
@@ -152,6 +176,21 @@ mod tests {
         for local in [r"D:\repos\x", "D:/repos/x", "/srv/x.git", "file:///x/y", ""] {
             assert_eq!(web_url(local), None, "{local}");
         }
+    }
+
+    #[test]
+    fn pull_requests_open_on_known_hosts() {
+        let url = |r, b| pull_request_url(r, b).unwrap_or_default();
+        assert_eq!(
+            url("git@github.com:me/repo.git", "fix/a#1"),
+            "https://github.com/me/repo/compare/fix/a%231?expand=1"
+        );
+        assert_eq!(
+            url("https://gitlab.example.com/g/r.git", "x"),
+            "https://gitlab.example.com/g/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=x"
+        );
+        assert_eq!(url("https://git.example.com/a/b", "x"), "");
+        assert_eq!(url("D:/repos/x", "x"), "");
     }
 
     #[test]

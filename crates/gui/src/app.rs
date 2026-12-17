@@ -23,7 +23,8 @@ use egui::{Align, Layout, RichText, ScrollArea, Vec2};
 use git_core::ops::{self, DiffSides};
 use git_core::{
     COMMITTED_THEN_FAILED, CancelSource, GitCoreError, GitEngine, LogQuery, LogScope,
-    MutationAction, OutputSink, RepoSnapshot, RepoWatcher, RepoWorker, WatchEvent, WorkerResponse,
+    MutationAction, OutputSink, RefKind, RefLabel, RepoSnapshot, RepoWatcher, RepoWorker,
+    WatchEvent, WorkerResponse,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -1031,6 +1032,25 @@ impl FastGitTreeApp {
                     self.cmds.push(Cmd::git("Creating patch", args));
                 }
             }
+            Cmd::Archive(oid) => {
+                let name = repo.file_name().unwrap_or_default().to_string_lossy();
+                let folder = format!("{name}-{}", &oid[..7.min(oid.len())]);
+                let dest = rfd::FileDialog::new()
+                    .add_filter("Zip", &["zip"])
+                    .add_filter("Tar", &["tar.gz", "tar"])
+                    .set_file_name(format!("{folder}.zip"))
+                    .save_file();
+                if let Some(dest) = dest {
+                    let args = ops::archive(&oid, &dest.display().to_string(), &folder);
+                    self.cmds.push(Cmd::git("Creating archive", args));
+                }
+            }
+            Cmd::PullRequest(branch) => {
+                let Some(snap) = &tab.snapshot else { return };
+                if let Err(e) = open_pull_request(snap, &branch) {
+                    tab.failed = Some(("Create Pull Request".into(), e));
+                }
+            }
             Cmd::StopTracking(paths) => {
                 let mut args: Vec<String> =
                     ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--"]
@@ -1533,6 +1553,20 @@ fn progress_output(ui: &mut egui::Ui, p: &AppPalette, output: &Output, full: boo
             }
         });
     });
+}
+
+fn open_pull_request(snap: &RepoSnapshot, branch: &str) -> Result<(), String> {
+    let local = |b: &&RefLabel| b.kind == RefKind::LocalBranch && b.name == branch;
+    let upstream = snap.branches.iter().find(local);
+    let remotes: Vec<&str> = snap.remotes.iter().map(|r| r.name.as_str()).collect();
+    let (remote, name) = upstream
+        .and_then(|b| b.upstream.as_deref())
+        .and_then(|u| ops::split_remote_branch(u, &remotes))
+        .ok_or_else(|| format!("Push {branch} first: it is on no remote yet."))?;
+    let remote = snap.remotes.iter().find(|r| r.name == remote);
+    let url = remote.and_then(|r| system::pull_request_url(&r.url, name));
+    let known = "Pull requests can be opened on GitHub, GitLab and Bitbucket only.";
+    system::open_url(&url.ok_or(known)?)
 }
 
 /// Asks where to save a patch; `title` becomes the suggested file name.

@@ -42,6 +42,10 @@ pub enum Cmd {
     CancelGit,
     Terminal,
     OpenRemotePage,
+    /// The web page for a pull request from this local branch.
+    PullRequest(String),
+    /// Ask for a file and save the files of a commit in it.
+    Archive(String),
     /// Paths are relative to the repository.
     OpenPath(String),
     Reveal(String),

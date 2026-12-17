@@ -585,6 +585,11 @@ fn menu(
                     let d = dialogs::PushDialog::new(snap, Some(&name))?;
                     Some(Cmd::dialog(Dialog::Push(d)))
                 });
+                if b.upstream.is_some() {
+                    entry(ui, "Create Pull Request…", &mut || {
+                        Some(Cmd::PullRequest(name.clone()))
+                    });
+                }
                 entry(ui, &format!("Rename {name}…"), &mut || {
                     Some(Cmd::dialog(Dialog::Rename {
                         old: name.clone(),

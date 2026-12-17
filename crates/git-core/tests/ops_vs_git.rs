@@ -751,3 +751,17 @@ fn external_tools_get_the_right_versions() {
     let text = std::fs::read_to_string(work.join("a.txt")).expect("read");
     assert_eq!(text.trim(), "both");
 }
+
+#[test]
+fn archive_has_the_files_of_the_commit() {
+    let (tmp, work) = fixture();
+    let first = head(&work);
+    commit_file(&work, "later.txt", "x\n", "later");
+    let dest = tmp.path().join("out.zip");
+    let args = ops::archive(&first, &dest.to_string_lossy(), "work-1");
+    run(&work, &args).expect("archive");
+    let bytes = std::fs::read(dest).expect("read");
+    let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+    assert!(bytes.starts_with(b"PK"));
+    assert!(has("work-1/a.txt") && !has("later.txt"));
+}
