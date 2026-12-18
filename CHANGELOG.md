@@ -6,6 +6,15 @@
 
 - Bôi đen và copy chữ trong diff của commit: kéo chuột qua nhiều dòng, nháy đúp chọn từ, nháy ba lần chọn dòng, Shift+click, Ctrl+A, Ctrl+C và mục **Copy** ở menu chuột phải. Trong File Status, Ctrl+C copy các dòng đang chọn để stage.
 
+### Hiệu năng
+
+Đo trên repo jadx, so với 0.2.0 (RAM là private working set, cột Memory của Task Manager):
+
+- RAM khi để yên: 83 → 51 MB. Font Trung (`msyh.ttc`) và Hàn (`malgun.ttf`) nặng 33 MB, giờ chỉ được đọc khi gặp chữ cần đến chúng.
+- RAM sau khi cuộn một diff lớn: 111 → 72 MB. Diff và blame chỉ giữ chữ đã dàn trang của các dòng gần chỗ đang xem (trước đây giữ tới 6.000 dòng).
+- GPU khi cuộn: 1.473 → 308 ms cho cùng một lượt cuộn; CPU 5,8 → 1,5 s. Mỗi khung hình vẽ bằng khoảng 36 lệnh thay vì 158: các dòng của log, danh sách file, sidebar, diff và blame không còn mỗi dòng một vùng cắt riêng.
+- Khi để yên app không vẽ lại và không dùng GPU. Phần RAM còn lại phần lớn là của driver OpenGL: một app egui trống chiếm khoảng 80 MB trên cùng máy.
+
 ### Sửa
 
 - Thanh cuộn không nhìn thấy (vẫn kéo và cuộn chuột được): egui vẽ nó bằng màu nền của widget, trùng màu nền danh sách. Giờ mọi thanh cuộn (log, diff, danh sách file, sidebar, blame, rebase, hộp thoại, danh sách xổ xuống) có rãnh xám và tay kéo đậm dần khi rê chuột và khi kéo, như thanh cuộn của Windows.

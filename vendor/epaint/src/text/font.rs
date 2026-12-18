@@ -423,6 +423,16 @@ impl FontImpl {
 type FontIndex = usize;
 
 // TODO(emilk): rename?
+/// FastGitTree: the last character no font had, or 0.
+static MISSING_CHAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// FastGitTree: a character that text was laid out with but no font has, since the last call.
+/// Lets the application load large fallback fonts (East Asian ones) only when they are needed.
+pub fn take_missing_char() -> Option<char> {
+    let c = MISSING_CHAR.swap(0, std::sync::atomic::Ordering::Relaxed);
+    char::from_u32(c).filter(|&c| c != '\0')
+}
+
 /// Wrapper over multiple [`FontImpl`] (e.g. a primary + fallbacks for emojis)
 pub struct Font {
     fonts: Vec<Arc<FontImpl>>,
@@ -551,6 +561,10 @@ impl Font {
         }
 
         let font_index_glyph_info = self.glyph_info_no_cache_or_fallback(c);
+        if font_index_glyph_info.is_none() {
+            // FastGitTree: tell the application, which may load a font that has it.
+            MISSING_CHAR.store(u32::from(c), std::sync::atomic::Ordering::Relaxed);
+        }
         let font_index_glyph_info = font_index_glyph_info.unwrap_or(self.replacement_glyph);
         self.glyph_info_cache.insert(c, font_index_glyph_info);
         font_index_glyph_info

@@ -349,7 +349,7 @@ pub fn show_list(
                         Vec2::new(ui.available_width(), ROW_H),
                         Sense::click(),
                     );
-                    let painter = ui.painter_at(rect);
+                    let painter = ui.painter().clone();
                     let is_sel = matches!(row, TreeRow::File { idx, .. } if is_selected(*idx));
                     if is_sel {
                         painter.rect_filled(rect, 0.0, palette.bg_selected);

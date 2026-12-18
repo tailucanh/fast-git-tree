@@ -11,9 +11,12 @@
 
 use crate::theme::AppPalette;
 use egui::epaint::{TextureAtlas, mutex::Mutex};
-use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Galley, TextStyle};
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 const UI: &str = "segoeui.ttf";
 /// The families besides egui's two, each with the file it leads with.
@@ -28,8 +31,64 @@ const FAMILIES: [(&str, &str); 6] = [
 const MONO: &str = "consola.ttf#ideal";
 /// Symbols such as ● ✓ ↑ ↓ that Segoe UI and Consolas lack.
 const SYMBOLS: &str = "seguisym.ttf";
-/// Chinese with Japanese, and Korean. They are large, so they come after the first frame.
+/// Chinese with Japanese, and Korean. Together they take 33 MB, so each is read only once text
+/// needs it: `vendor/epaint` reports the characters that no loaded font has.
 const EAST_ASIAN: [&str; 2] = ["msyh.ttc", "malgun.ttf"];
+
+/// The fonts in use and where they came from, for adding an East Asian one later.
+struct Later {
+    defs: FontDefinitions,
+    dir: PathBuf,
+}
+
+static LATER: StdMutex<Option<Later>> = StdMutex::new(None);
+/// Whether each of `EAST_ASIAN` has been asked for.
+static WANTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Which of `EAST_ASIAN` has `c`: Korean for Hangul, Chinese for the other CJK blocks.
+fn east_asian_font(c: char) -> Option<usize> {
+    match u32::from(c) {
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => Some(1),
+        0x2E80..=0x312F
+        | 0x3190..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFFEF
+        | 0x20000..=0x3134F => Some(0),
+        _ => None,
+    }
+}
+
+/// Reads the East Asian font that text has needed, on a thread; call once a frame.
+pub fn load_missing(ctx: &egui::Context) {
+    let Some(i) = egui::epaint::text::take_missing_char().and_then(east_asian_font) else {
+        return;
+    };
+    if WANTED[i].swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let mut later = LATER.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(Later { defs, dir }) = later.as_mut() else {
+            return;
+        };
+        let name = EAST_ASIAN[i];
+        if !load(defs, dir, name) {
+            return;
+        }
+        // Last in every family, in the order of `EAST_ASIAN`.
+        let after = |n: &String| EAST_ASIAN[i + 1..].contains(&n.as_str());
+        for names in defs.families.values_mut() {
+            let at = names.iter().position(after).unwrap_or(names.len());
+            names.insert(at, name.to_string());
+        }
+        ctx.set_fonts(defs.clone());
+        ctx.request_repaint();
+    });
+}
 
 fn named(family: &'static str, size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(family.into()))
@@ -67,6 +126,20 @@ pub fn details_bold() -> FontId {
 /// Code in diffs and blame, output of git.
 pub fn code() -> FontId {
     FontId::monospace(11.0)
+}
+
+/// Galleys a view keeps (each holds its glyphs and their mesh, some 10–20 kB for a line of code);
+/// past this, those of rows far from the viewport are dropped.
+const MAX_CACHED_GALLEYS: usize = 1_000;
+/// Rows on either side of the viewport whose galleys are kept.
+const KEEP_AROUND: usize = 300;
+
+/// Drops the cached galleys of rows far from `visible` once there are many of them.
+pub fn trim_galleys(galleys: &mut HashMap<usize, Arc<Galley>>, visible: &Range<usize>) {
+    if galleys.len() > MAX_CACHED_GALLEYS {
+        let near = visible.start.saturating_sub(KEEP_AROUND)..visible.end + KEEP_AROUND;
+        galleys.retain(|row, _| near.contains(row));
+    }
 }
 
 /// What a kept galley depends on: the colours, and the texture that its glyphs are in (a new one
@@ -144,18 +217,7 @@ pub fn install(ctx: &egui::Context) {
         defs.families.insert(FontFamily::Name(name.into()), names);
     }
     ctx.set_fonts(defs.clone());
-    let late = ctx.clone();
-    std::thread::spawn(move || {
-        for name in EAST_ASIAN {
-            if load(&mut defs, &dir, name) {
-                for names in defs.families.values_mut() {
-                    names.push(name.to_string());
-                }
-            }
-        }
-        late.set_fonts(defs);
-        late.request_repaint();
-    });
+    *LATER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Later { defs, dir });
 
     ctx.all_styles_mut(|style| {
         use FontFamily::{Monospace, Proportional};

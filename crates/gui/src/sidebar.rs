@@ -440,7 +440,7 @@ fn paint_row(
     hovered: bool,
     selected: bool,
 ) {
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter().clone();
     let y = rect.center().y;
     if let Node::Section(section) = row.node {
         let at = Pos2::new(rect.left() + 17.0, y);

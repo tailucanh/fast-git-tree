@@ -21,7 +21,7 @@ use crate::icons;
 use crate::theme::AppPalette;
 use crate::widgets;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, Galley, Pos2, Rect, ScrollArea, Sense, Vec2};
+use egui::{Color32, FontId, Galley, Pos2, Rect, ScrollArea, Sense, Shape, Vec2};
 use git_core::{DiffFile, DiffLine, DiffLineKind, LineMode, SyntaxKind, SyntaxSpan};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -104,8 +104,6 @@ enum RowRef {
 const FILE_H: f32 = 29.0;
 const HUNK_H: f32 = 24.0;
 const LINE_H: f32 = 13.0;
-/// Galleys kept before the cache is dropped and rebuilt from what is visible.
-const MAX_CACHED_GALLEYS: usize = 6_000;
 
 pub struct VirtualDiffView {
     files: Vec<Arc<DiffFile>>,
@@ -490,9 +488,6 @@ impl VirtualDiffView {
                 .unwrap_or_default(),
         };
         let galley = ui.fonts(|f| f.layout_job(job));
-        if self.galleys.len() >= MAX_CACHED_GALLEYS {
-            self.galleys.clear();
-        }
         self.galleys.insert(row, Arc::clone(&galley));
         galley
     }
@@ -625,6 +620,7 @@ impl VirtualDiffView {
                     let size = Vec2::new(width, self.content_height());
                     let (block, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
                     let range = self.row_at(viewport.min.y)..self.row_at(viewport.max.y) + 1;
+                    fonts::trim_galleys(&mut self.galleys, &range);
                     if selectable {
                         let modifiers = crate::file_tree::click_modifiers(ui);
                         // A drag selects from the row it was pressed on, not where it is now.
@@ -685,6 +681,14 @@ impl VirtualDiffView {
                     let code_clip = Rect::from_min_max(Pos2::new(code_left, clip.top()), clip.max);
                     let code_painter = painter.with_clip_rect(code_clip);
                     let line = egui::Stroke::new(1.0_f32, palette.border);
+                    // Shapes that have to be under others go into slots taken now and filled after
+                    // the loop: egui then draws each slot, and the rest, with one call instead of a
+                    // few per row. Everything else is painted on top as it comes.
+                    let code_bg_slot = code_painter.add(Shape::Noop);
+                    let under_slot = painter.add(Shape::Noop);
+                    let code_slot = code_painter.add(Shape::Noop);
+                    let (mut code_bg, mut under, mut code_fg) =
+                        (Vec::new(), Vec::new(), Vec::new());
 
                     for row in range {
                         let (top, bottom) = (self.tops[row], self.tops[row + 1]);
@@ -696,7 +700,7 @@ impl VirtualDiffView {
                         let y = rect.center().y - galley.size().y * 0.5;
                         match self.rows[row] {
                             RowRef::File(fi) => {
-                                painter.rect_filled(rect, 0.0, palette.bg_panel);
+                                under.push(Shape::rect_filled(rect, 0.0, palette.bg_panel));
                                 if let Some(kind) = self.file(fi).map(|f| f.kind) {
                                     let at = Pos2::new(rect.left() + 12.0, rect.center().y);
                                     let color = palette.change_badge_color(kind);
@@ -728,13 +732,14 @@ impl VirtualDiffView {
                                     _ => None,
                                 };
                                 if let Some(bg) = bg {
-                                    code_painter.rect_filled(rect, 0.0, bg);
+                                    code_bg.push(Shape::rect_filled(rect, 0.0, bg));
                                 }
                                 if self.is_selected(row) {
-                                    painter.rect_filled(rect, 0.0, palette.diff_selected_bg);
+                                    let bg = palette.diff_selected_bg;
+                                    under.push(Shape::rect_filled(rect, 0.0, bg));
                                     let mark =
                                         Rect::from_min_size(rect.min, Vec2::new(3.0, LINE_H));
-                                    painter.rect_filled(mark, 0.0, palette.accent);
+                                    under.push(Shape::rect_filled(mark, 0.0, palette.accent));
                                 }
                                 for (k, n) in [l.old_lineno, l.new_lineno].into_iter().enumerate() {
                                     if let Some(n) = n {
@@ -759,9 +764,9 @@ impl VirtualDiffView {
                                     let right = to.map_or(x(len) + char_w * 0.6, x);
                                     let span =
                                         Rect::from_x_y_ranges(x(from)..=right, rect.y_range());
-                                    code_painter.rect_filled(span, 0.0, selection_bg);
+                                    code_fg.push(Shape::rect_filled(span, 0.0, selection_bg));
                                 }
-                                code_painter.galley(at, galley, palette.text_primary);
+                                code_fg.push(Shape::galley(at, galley, palette.text_primary));
                             }
                         }
                         if !matches!(self.rows[row], RowRef::File(_)) {
@@ -774,6 +779,9 @@ impl VirtualDiffView {
                             action = clicked;
                         }
                     }
+                    code_painter.set(code_bg_slot, Shape::Vec(code_bg));
+                    painter.set(under_slot, Shape::Vec(under));
+                    code_painter.set(code_slot, Shape::Vec(code_fg));
                     let end = block.top() + self.content_height();
                     if end < clip.bottom() && matches!(self.rows.last(), Some(RowRef::Line(..))) {
                         painter.vline(code_left - 0.5, end..=clip.bottom(), line);

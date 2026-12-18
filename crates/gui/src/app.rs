@@ -1523,6 +1523,7 @@ impl eframe::App for FastGitTreeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let t0 = Instant::now();
         self.frame_ui(ctx);
+        crate::fonts::load_missing(ctx);
         let ui_ms = t0.elapsed().as_secs_f32() * 1000.0;
         if self.bench.is_some() {
             let dt_ms = ctx.input(|i| i.unstable_dt) * 1000.0;

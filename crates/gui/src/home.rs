@@ -203,7 +203,7 @@ impl HomePage {
         let mut action = None;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter().clone();
         if resp.hovered() {
             painter.rect_filled(rect, 3.0, palette.bg_hover);
         }

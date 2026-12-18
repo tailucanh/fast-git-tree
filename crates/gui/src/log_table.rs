@@ -147,6 +147,9 @@ pub fn show(
                     let target = Rect::from_min_size(Pos2::new(ui.max_rect().left(), y), size);
                     ui.scroll_to_rect(target, None);
                 }
+                // Rows share one clip rectangle so that egui draws them all at once; the graph,
+                // clipped to its column, follows in one go after them.
+                let mut graph = Vec::new();
                 for idx in range {
                     let (rect, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), ROW_H),
@@ -177,7 +180,7 @@ pub fn show(
                                 } else {
                                     NodeStyle::Plain
                                 };
-                                paint_graph_row(ui.painter(), graph_rect, &c.graph, style, p);
+                                graph.push((graph_rect, &c.graph, style));
                             }
                             commit_row(ui, p, rect, &e, c, is_head, is_sel, o);
                             resp.context_menu(|ui| menu(ui, c));
@@ -188,13 +191,13 @@ pub fn show(
                         (None, Some(row)) => {
                             if o.graph {
                                 let style = NodeStyle::Worktree;
-                                paint_graph_row(ui.painter(), graph_rect, row, style, p);
+                                graph.push((graph_rect, row, style));
                             }
                             let y = rect.center().y;
                             let color = if is_sel { p.strong_fg } else { p.text_primary };
                             let font = fonts::bold(FONT);
                             let w = e.date - e.desc - 10.0;
-                            let painter = ui.painter_at(rect);
+                            let painter = ui.painter().clone();
                             let text = "Uncommitted changes";
                             text_at(
                                 ui,
@@ -226,6 +229,14 @@ pub fn show(
                     // Right-click selects the row its menu acts on.
                     if (resp.clicked() || resp.secondary_clicked()) && !is_sel {
                         event = Some(LogEvent::Select(sel));
+                    }
+                }
+                if let Some(&(first, ..)) = graph.first() {
+                    let clip = ui.clip_rect();
+                    let column = Rect::from_x_y_ranges(first.x_range(), clip.y_range());
+                    let painter = ui.painter().with_clip_rect(column.intersect(clip));
+                    for (rect, row, style) in graph {
+                        paint_graph_row(&painter, rect, row, style, p);
                     }
                 }
             })
@@ -314,7 +325,7 @@ fn commit_row(
         FontId::proportional(FONT)
     };
     let color = if is_sel { p.strong_fg } else { p.text_primary };
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter();
     let mut x = e.desc + 6.0;
     if is_head {
         let ring = Pos2::new(x + 4.0, y);
@@ -367,13 +378,13 @@ fn commit_row(
         );
         let cap = Rect::from_min_size(chip.min, Vec2::new(16.0, 15.0));
         painter.rect_filled(cap, 2.0, bg);
-        icons::paint(&painter, cap.shrink(2.5), icon, Color32::WHITE);
+        icons::paint(painter, cap.shrink(2.5), icon, Color32::WHITE);
         painter.galley(Pos2::new(x + 21.0, y - g.size().y * 0.5), g, p.strong_fg);
         x = chip.right() + 6.0;
     }
     let cell = |x0: f32, x1: f32, text: &str| {
         let at = Pos2::new(x0 + 6.0, y);
-        text_at(ui, &painter, at, text, font.clone(), color, x1 - x0 - 10.0);
+        text_at(ui, painter, at, text, font.clone(), color, x1 - x0 - 10.0);
     };
     cell(x - 6.0, e.date, &c.summary);
     cell(e.date, e.author, &short_date(c.timestamp));

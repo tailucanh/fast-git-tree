@@ -18,7 +18,6 @@ use std::sync::Arc;
 const ROW_H: f32 = 16.0;
 /// Commit id, author, date and line number, left of the code.
 const COLUMNS: [f32; 4] = [64.0, 130.0, 118.0, 48.0];
-const MAX_CACHED_GALLEYS: usize = 4_000;
 
 /// A file at a revision; `None` is the working copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +210,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
     crate::widgets::scroll(ui, |ui, plain| {
         area.show_rows(ui, ROW_H, blame.lines.len(), |ui, range| {
             plain.apply(ui);
+            fonts::trim_galleys(galleys, &range);
             let width = ui.available_width().max(content_w);
             let size = Vec2::new(width, ROW_H * range.len() as f32);
             let (block, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -230,15 +230,20 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
             let code_painter = ui.painter().with_clip_rect(code);
             let painter = ui.painter().clone();
             let line = egui::Stroke::new(1.0_f32, p.border);
+            // Row backgrounds and code go into slots filled after the loop, so that egui draws
+            // each with one call instead of a few per row (see `diff_view`).
+            let under_slot = painter.add(egui::Shape::Noop);
+            let code_slot = code_painter.add(egui::Shape::Noop);
+            let (mut under, mut code_fg) = (Vec::new(), Vec::new());
             for (k, row) in range.clone().enumerate() {
                 let l = &blame.lines[row];
                 let c = &blame.commits[l.commit];
                 let min = Pos2::new(clip.left(), block.top() + k as f32 * ROW_H);
                 let rect = Rect::from_min_size(min, Vec2::new(clip.width(), ROW_H));
                 if *selected == Some(l.commit) {
-                    painter.rect_filled(rect, 0.0, p.bg_selected);
+                    under.push(egui::Shape::rect_filled(rect, 0.0, p.bg_selected));
                 } else if shaded.get(row) == Some(&true) {
-                    painter.rect_filled(rect, 0.0, p.bg_panel);
+                    under.push(egui::Shape::rect_filled(rect, 0.0, p.bg_panel));
                 }
                 // Details once per block, and again on the first row shown.
                 let first = row == 0 || blame.lines[row - 1].commit != l.commit;
@@ -278,16 +283,15 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
                     Some(g) => Arc::clone(g),
                     None => {
                         let g = code_galley(ui, &l.content, &l.spans, p);
-                        if galleys.len() >= MAX_CACHED_GALLEYS {
-                            galleys.clear();
-                        }
                         galleys.insert(row, Arc::clone(&g));
                         g
                     }
                 };
                 let at = Pos2::new(block.left() + gutter, y + 1.0 - galley.size().y * 0.5);
-                code_painter.galley(at, galley, p.text_primary);
+                code_fg.push(egui::Shape::galley(at, galley, p.text_primary));
             }
+            painter.set(under_slot, egui::Shape::Vec(under));
+            code_painter.set(code_slot, egui::Shape::Vec(code_fg));
             painter.vline(code.left() - 4.0, clip.y_range(), line);
         })
     });

@@ -11,6 +11,8 @@ with the hinted ClearType of Windows. What was changed (marked `FastGitTree` in 
 - `epaint/src/text/dwrite.rs` (new), `font.rs`, `fonts.rs`, `text_layout.rs`: on Windows, DirectWrite
   draws the glyphs, gives their widths (whole pixels, or exact ones for fonts named `…#ideal`), and
   kerning comes from the GPOS table. Fonts mixed in a row share its baseline.
+- `epaint/src/text/font.rs`, `mod.rs`: `take_missing_char()` gives a character that no font had, so
+  the application reads the large East Asian fonts only when text needs them.
 - `epaint/src/image.rs`, `texture_atlas.rs`: the font texture has a coverage value for each of red,
   green and blue.
 - `egui_glow/src/painter.rs`, `shader_version.rs`, `shader/fragment.glsl`: text is blended per colour

@@ -43,6 +43,7 @@ pub enum NodeStyle {
 }
 
 /// Paints the lanes and node of one commit row into `rect` (the graph cell of that row).
+/// `painter` must clip to the graph column: lanes past its width are cut there.
 ///
 /// Row contract (from `git_core::graph::compute_graph_layout`): lanes never move between rows,
 /// so the bottom of row N (`edges_down` + `pass_through_lanes`) meets the top of row N+1
@@ -54,7 +55,6 @@ pub fn paint_graph_row(
     style: NodeStyle,
     palette: &AppPalette,
 ) {
-    let painter = painter.with_clip_rect(rect);
     let top = rect.top();
     let bottom = rect.bottom();
     let cy = rect.center().y;
@@ -73,7 +73,7 @@ pub fn paint_graph_row(
     // Lanes that end in this commit (its children). None for a branch tip: no stub above it.
     for &(lane, color_idx) in &row.incoming_lanes {
         link(
-            &painter,
+            painter,
             Pos2::new(lane_x(lane), top),
             node,
             palette.lane_color(color_idx),
@@ -82,7 +82,7 @@ pub fn paint_graph_row(
 
     for edge in &row.edges_down {
         link(
-            &painter,
+            painter,
             Pos2::new(lane_x(edge.from_lane), cy),
             Pos2::new(lane_x(edge.to_lane), bottom),
             if style == NodeStyle::Worktree {
