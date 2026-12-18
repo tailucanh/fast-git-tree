@@ -172,18 +172,21 @@ impl HomePage {
                     return action;
                 }
 
-                ScrollArea::vertical()
-                    .id_salt("home_repos")
-                    .auto_shrink([false, false])
-                    .show_rows(ui, ROW_H, shown.len(), |ui, range| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (path, name) in &shown[range] {
-                            let is_open = open.contains(path);
-                            if let Some(a) = self.row(ui, palette, path, name, is_open) {
-                                action = Some(a);
+                crate::widgets::scroll(ui, |ui, plain| {
+                    ScrollArea::vertical()
+                        .id_salt("home_repos")
+                        .auto_shrink([false, false])
+                        .show_rows(ui, ROW_H, shown.len(), |ui, range| {
+                            plain.apply(ui);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (path, name) in &shown[range] {
+                                let is_open = open.contains(path);
+                                if let Some(a) = self.row(ui, palette, path, name, is_open) {
+                                    action = Some(a);
+                                }
                             }
-                        }
-                    });
+                        })
+                });
             }
         }
         action

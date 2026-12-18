@@ -1271,14 +1271,17 @@ impl FastGitTreeApp {
                     }
                 });
                 ui.separator();
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for line in &self.activity_log {
-                            let text = RichText::new(line).font(crate::fonts::code());
-                            ui.label(text.color(p.text_muted));
-                        }
-                    });
+                widgets::scroll(ui, |ui, plain| {
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            plain.apply(ui);
+                            for line in &self.activity_log {
+                                let text = RichText::new(line).font(crate::fonts::code());
+                                ui.label(text.color(p.text_muted));
+                            }
+                        })
+                });
             });
     }
 
@@ -1291,10 +1294,13 @@ impl FastGitTreeApp {
         let repo_error = self.shown_tab().and_then(|t| t.failed.clone());
         if let Some((title, text)) = self.failed.clone().or(repo_error) {
             let closed = sheet(ctx, p, top, 620.0, &title, Some(()), |ui| {
-                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let text = RichText::new(text.trim_end()).font(crate::fonts::code());
-                    ui.add(egui::Label::new(text).wrap());
+                widgets::scroll(ui, |ui, plain| {
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        plain.apply(ui);
+                        ui.set_width(ui.available_width());
+                        let text = RichText::new(text.trim_end()).font(crate::fonts::code());
+                        ui.add(egui::Label::new(text).wrap());
+                    })
                 });
                 let mut out = None;
                 dialogs::right_row(ui, |ui| {
@@ -1547,10 +1553,13 @@ fn progress_output(ui: &mut egui::Ui, p: &AppPalette, output: &Output, full: boo
             .auto_shrink([false, false])
             .max_height(180.0);
         let row_h = ui.fonts(|f| f.row_height(&font));
-        area.show_rows(ui, row_h, output.0.len(), |ui, range| {
-            for line in output.0.range(range) {
-                ui.add(label(line));
-            }
+        widgets::scroll(ui, |ui, plain| {
+            area.show_rows(ui, row_h, output.0.len(), |ui, range| {
+                plain.apply(ui);
+                for line in output.0.range(range) {
+                    ui.add(label(line));
+                }
+            })
         });
     });
 }

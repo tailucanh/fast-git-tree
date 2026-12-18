@@ -912,9 +912,12 @@ pub fn show(
             finish(ui, "Rename", cmd)
         }),
         Dialog::Confirm(d) => sheet(ctx, p, top, 480.0, &d.title, cancel, |ui| {
-            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(&d.text);
+            crate::widgets::scroll(ui, |ui, plain| {
+                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    plain.apply(ui);
+                    ui.set_width(ui.available_width());
+                    ui.label(&d.text);
+                })
             });
             if !d.warning.is_empty() {
                 ui.label(RichText::new(&d.warning).color(p.diff_del_fg));
@@ -977,28 +980,31 @@ fn branch_ui(
     egui::Frame::group(ui.style())
         .fill(p.bg_card)
         .show(ui, |ui| {
-            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for b in &snap.branches {
-                    if b.is_head || b.name.ends_with("/HEAD") {
-                        continue;
-                    }
-                    let mut on = d.picked.contains(&b.full_name);
-                    let kind = match b.kind {
-                        RefKind::LocalBranch => "Local",
-                        _ => "Remote",
-                    };
-                    if ui
-                        .checkbox(&mut on, format!("{}   ({kind})", b.name))
-                        .changed()
-                    {
-                        if on {
-                            d.picked.insert(b.full_name.clone());
-                        } else {
-                            d.picked.remove(&b.full_name);
+            crate::widgets::scroll(ui, |ui, plain| {
+                ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    plain.apply(ui);
+                    ui.set_width(ui.available_width());
+                    for b in &snap.branches {
+                        if b.is_head || b.name.ends_with("/HEAD") {
+                            continue;
+                        }
+                        let mut on = d.picked.contains(&b.full_name);
+                        let kind = match b.kind {
+                            RefKind::LocalBranch => "Local",
+                            _ => "Remote",
+                        };
+                        if ui
+                            .checkbox(&mut on, format!("{}   ({kind})", b.name))
+                            .changed()
+                        {
+                            if on {
+                                d.picked.insert(b.full_name.clone());
+                            } else {
+                                d.picked.remove(&b.full_name);
+                            }
                         }
                     }
-                }
+                })
             });
         });
     ui.checkbox(&mut d.force, "Force delete regardless of merge status");
@@ -1101,14 +1107,17 @@ fn merge_ui(
 
 fn remote_combo(ui: &mut Ui, id: &str, remote: &mut String, snap: &RepoSnapshot) -> bool {
     let before = remote.clone();
-    egui::ComboBox::from_id_salt(id)
-        .icon(crate::widgets::combo_icon)
-        .selected_text(remote.as_str())
-        .show_ui(ui, |ui| {
-            for r in &snap.remotes {
-                ui.selectable_value(remote, r.name.clone(), &r.name);
-            }
-        });
+    crate::widgets::popup_scroll(&ui.ctx().clone(), |plain| {
+        egui::ComboBox::from_id_salt(id)
+            .icon(crate::widgets::combo_icon)
+            .selected_text(remote.as_str())
+            .show_ui(ui, |ui| {
+                plain.apply(ui);
+                for r in &snap.remotes {
+                    ui.selectable_value(remote, r.name.clone(), &r.name);
+                }
+            });
+    });
     *remote != before
 }
 
@@ -1147,30 +1156,33 @@ fn push_ui(
     egui::Frame::group(ui.style())
         .fill(p.bg_card)
         .show(ui, |ui| {
-            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::Grid::new("push_rows")
-                    .num_columns(4)
-                    .striped(true)
-                    .min_col_width(50.0)
-                    .show(ui, |ui| {
-                        for title in ["Push?", "Local branch", "Remote branch", "Track?"] {
-                            ui.label(RichText::new(title).color(p.text_muted));
-                        }
-                        ui.end_row();
-                        for r in &mut d.rows {
-                            ui.checkbox(&mut r.push, "");
-                            let left = Layout::left_to_right(Align::Center);
-                            ui.allocate_ui_with_layout(Vec2::new(270.0, 20.0), left, |ui| {
-                                ui.set_min_width(270.0);
-                                ui.add(egui::Label::new(&r.local).truncate());
-                            });
-                            let edit = egui::TextEdit::singleline(&mut r.remote_branch);
-                            ui.add_sized([300.0, 20.0], edit);
-                            ui.checkbox(&mut r.track, "");
+            crate::widgets::scroll(ui, |ui, plain| {
+                ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    plain.apply(ui);
+                    ui.set_width(ui.available_width());
+                    egui::Grid::new("push_rows")
+                        .num_columns(4)
+                        .striped(true)
+                        .min_col_width(50.0)
+                        .show(ui, |ui| {
+                            for title in ["Push?", "Local branch", "Remote branch", "Track?"] {
+                                ui.label(RichText::new(title).color(p.text_muted));
+                            }
                             ui.end_row();
-                        }
-                    });
+                            for r in &mut d.rows {
+                                ui.checkbox(&mut r.push, "");
+                                let left = Layout::left_to_right(Align::Center);
+                                ui.allocate_ui_with_layout(Vec2::new(270.0, 20.0), left, |ui| {
+                                    ui.set_min_width(270.0);
+                                    ui.add(egui::Label::new(&r.local).truncate());
+                                });
+                                let edit = egui::TextEdit::singleline(&mut r.remote_branch);
+                                ui.add_sized([300.0, 20.0], edit);
+                                ui.checkbox(&mut r.track, "");
+                                ui.end_row();
+                            }
+                        });
+                })
             });
             let all = !d.rows.is_empty() && d.rows.iter().all(|r| r.push);
             let mut select_all = all;
@@ -1242,15 +1254,18 @@ fn pull_ui(
         ui.add(egui::Label::new(url).truncate());
     });
     field(ui, "Remote branch to pull:", w, |ui| {
-        egui::ComboBox::from_id_salt("pull_branch")
-            .icon(crate::widgets::combo_icon)
-            .width(300.0)
-            .selected_text(&d.branch)
-            .show_ui(ui, |ui| {
-                for name in of_remote(&d.remote) {
-                    ui.selectable_value(&mut d.branch, name.to_string(), name);
-                }
-            });
+        crate::widgets::popup_scroll(&ui.ctx().clone(), |plain| {
+            egui::ComboBox::from_id_salt("pull_branch")
+                .icon(crate::widgets::combo_icon)
+                .width(300.0)
+                .selected_text(&d.branch)
+                .show_ui(ui, |ui| {
+                    plain.apply(ui);
+                    for name in of_remote(&d.remote) {
+                        ui.selectable_value(&mut d.branch, name.to_string(), name);
+                    }
+                });
+        });
     });
     field(ui, "Pull into local branch:", w, |ui| {
         ui.label(head_name(snap))
@@ -1277,15 +1292,18 @@ fn tag_ui(
     let has_remote = !snap.remotes.is_empty();
     if d.removing {
         field(ui, "Tag:", w, |ui| {
-            egui::ComboBox::from_id_salt("remove_tag")
-                .icon(crate::widgets::combo_icon)
-                .width(300.0)
-                .selected_text(&d.picked)
-                .show_ui(ui, |ui| {
-                    for t in &snap.tags {
-                        ui.selectable_value(&mut d.picked, t.name.clone(), &t.name);
-                    }
-                });
+            crate::widgets::popup_scroll(&ui.ctx().clone(), |plain| {
+                egui::ComboBox::from_id_salt("remove_tag")
+                    .icon(crate::widgets::combo_icon)
+                    .width(300.0)
+                    .selected_text(&d.picked)
+                    .show_ui(ui, |ui| {
+                        plain.apply(ui);
+                        for t in &snap.tags {
+                            ui.selectable_value(&mut d.picked, t.name.clone(), &t.name);
+                        }
+                    });
+            });
         });
         field(ui, "", w, |ui| {
             ui.add_enabled_ui(has_remote, |ui| {

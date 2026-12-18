@@ -662,22 +662,25 @@ fn composer(ui: &mut Ui, tab: &mut RepoTab, snap: &RepoSnapshot, cx: &mut Cx<'_>
     let mut enter = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
         let rows = (field.height() / 15.0).floor().max(1.0) as usize;
-        egui::ScrollArea::vertical()
-            .id_salt("commit_message")
-            .max_height(field.height())
-            .show(ui, |ui| {
-                let edit = egui::TextEdit::multiline(&mut c.message)
-                    .hint_text("Commit message (Ctrl+Enter commits)")
-                    .desired_rows(rows)
-                    .min_size(field.size())
-                    .desired_width(f32::INFINITY);
-                let resp = ui.add(edit);
-                if std::mem::take(&mut c.focus) {
-                    resp.request_focus();
-                }
-                enter = resp.has_focus()
-                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-            });
+        crate::widgets::scroll(ui, |ui, plain| {
+            egui::ScrollArea::vertical()
+                .id_salt("commit_message")
+                .max_height(field.height())
+                .show(ui, |ui| {
+                    plain.apply(ui);
+                    let edit = egui::TextEdit::multiline(&mut c.message)
+                        .hint_text("Commit message (Ctrl+Enter commits)")
+                        .desired_rows(rows)
+                        .min_size(field.size())
+                        .desired_width(f32::INFINITY);
+                    let resp = ui.add(edit);
+                    if std::mem::take(&mut c.focus) {
+                        resp.request_focus();
+                    }
+                    enter = resp.has_focus()
+                        && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                })
+        });
     });
 
     let upstream = dialogs::push_to_upstream(snap);

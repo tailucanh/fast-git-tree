@@ -175,7 +175,12 @@ pub fn show(ui: &mut Ui, p: &AppPalette, d: &mut RebaseDialog, list_h: f32) -> O
             let area = ScrollArea::vertical()
                 .id_salt(("rebase_message", &r.commit.oid))
                 .max_height(86.0);
-            area.show(ui, |ui| multiline(ui, &mut r.message, 5));
+            crate::widgets::scroll(ui, |ui, plain| {
+                area.show(ui, |ui| {
+                    plain.apply(ui);
+                    multiline(ui, &mut r.message, 5)
+                })
+            });
         });
     }
     let warning = |text: String| RichText::new(text).color(p.diff_del_fg);
@@ -263,42 +268,45 @@ fn list(ui: &mut Ui, p: &AppPalette, d: &mut RebaseDialog, height: f32) {
             .drag_to_scroll(false)
             .auto_shrink([false, false])
             .max_height(height);
-        area.show_rows(ui, ROW_H, d.rows.len(), |ui, range| {
-            let size = Vec2::new(ui.available_width(), ROW_H * range.len() as f32);
-            let (block, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-            let row_at = |pos: Pos2| {
-                let k = ((pos.y - block.top()) / ROW_H).floor().max(0.0) as usize;
-                (range.start + k).min(range.end.saturating_sub(1))
-            };
-            if resp.drag_started()
-                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
-            {
-                d.selected = row_at(pos);
-                d.dragged = Some(d.selected);
-            }
-            let target = resp.interact_pointer_pos().map(row_at);
-            if let (true, Some(row)) = (resp.clicked(), target) {
-                d.selected = row;
-            }
-            if resp.drag_stopped() {
-                dropped = d.dragged.take().zip(target);
-            }
-            for row in range.clone() {
-                let r = &d.rows[row];
-                let top = block.top() + (row - range.start) as f32 * ROW_H;
-                let min = Pos2::new(block.left(), top);
-                let rect = Rect::from_min_size(min, Vec2::new(size.x, ROW_H));
-                paint_row(ui, p, r, rect, row == d.selected, &columns);
-            }
-            // Where the dragged row would land.
-            if let (Some(from), Some(to)) = (d.dragged, target)
-                && from != to
-            {
-                let edge = if to > from { to + 1 } else { to };
-                let y = block.top() + (edge - range.start) as f32 * ROW_H;
-                let line = egui::Stroke::new(2.0_f32, p.accent);
-                ui.painter().hline(block.x_range(), y, line);
-            }
+        crate::widgets::scroll(ui, |ui, plain| {
+            area.show_rows(ui, ROW_H, d.rows.len(), |ui, range| {
+                plain.apply(ui);
+                let size = Vec2::new(ui.available_width(), ROW_H * range.len() as f32);
+                let (block, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                let row_at = |pos: Pos2| {
+                    let k = ((pos.y - block.top()) / ROW_H).floor().max(0.0) as usize;
+                    (range.start + k).min(range.end.saturating_sub(1))
+                };
+                if resp.drag_started()
+                    && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+                {
+                    d.selected = row_at(pos);
+                    d.dragged = Some(d.selected);
+                }
+                let target = resp.interact_pointer_pos().map(row_at);
+                if let (true, Some(row)) = (resp.clicked(), target) {
+                    d.selected = row;
+                }
+                if resp.drag_stopped() {
+                    dropped = d.dragged.take().zip(target);
+                }
+                for row in range.clone() {
+                    let r = &d.rows[row];
+                    let top = block.top() + (row - range.start) as f32 * ROW_H;
+                    let min = Pos2::new(block.left(), top);
+                    let rect = Rect::from_min_size(min, Vec2::new(size.x, ROW_H));
+                    paint_row(ui, p, r, rect, row == d.selected, &columns);
+                }
+                // Where the dragged row would land.
+                if let (Some(from), Some(to)) = (d.dragged, target)
+                    && from != to
+                {
+                    let edge = if to > from { to + 1 } else { to };
+                    let y = block.top() + (edge - range.start) as f32 * ROW_H;
+                    let line = egui::Stroke::new(2.0_f32, p.accent);
+                    ui.painter().hline(block.x_range(), y, line);
+                }
+            })
         });
     });
     if let Some((from, to)) = dropped {

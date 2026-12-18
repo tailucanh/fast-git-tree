@@ -347,53 +347,56 @@ pub fn show(ui: &mut Ui, p: &AppPalette, tab: &mut RepoTab, cmds: &mut Vec<Cmd>)
     let state = &mut tab.sidebar;
     state.rebuild(&snap);
     let mut toggle = None;
-    ScrollArea::vertical()
-        .id_salt("sidebar_tree")
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, view| {
-            let total = state.tops.last().copied().unwrap_or(0.0);
-            let width = ui.available_width();
-            let (area, _) = ui.allocate_exact_size(Vec2::new(width, total), Sense::hover());
-            let first = state.tops.partition_point(|&t| t <= view.min.y);
-            let mut i = first.saturating_sub(1);
-            while i < state.rows.len() && state.tops[i] < view.max.y {
-                let row = &state.rows[i];
-                let rect = Rect::from_min_size(
-                    Pos2::new(area.left(), area.top() + state.tops[i]),
-                    Vec2::new(width, row.height()),
-                );
-                let id = ui.id().with(("side", i));
-                let resp = ui.interact(rect, id, Sense::click());
-                let key = row_key(row, &snap);
-                let selected = state.selected.as_deref() == Some(key.as_str());
-                paint_row(ui, p, rect, row, &snap, resp.hovered(), selected);
-                if row.open.is_some() && resp.clicked() {
-                    toggle = Some(key);
-                } else {
-                    if resp.clicked() || resp.secondary_clicked() {
-                        state.selected = Some(key);
+    crate::widgets::scroll(ui, |ui, plain| {
+        ScrollArea::vertical()
+            .id_salt("sidebar_tree")
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, view| {
+                plain.apply(ui);
+                let total = state.tops.last().copied().unwrap_or(0.0);
+                let width = ui.available_width();
+                let (area, _) = ui.allocate_exact_size(Vec2::new(width, total), Sense::hover());
+                let first = state.tops.partition_point(|&t| t <= view.min.y);
+                let mut i = first.saturating_sub(1);
+                while i < state.rows.len() && state.tops[i] < view.max.y {
+                    let row = &state.rows[i];
+                    let rect = Rect::from_min_size(
+                        Pos2::new(area.left(), area.top() + state.tops[i]),
+                        Vec2::new(width, row.height()),
+                    );
+                    let id = ui.id().with(("side", i));
+                    let resp = ui.interact(rect, id, Sense::click());
+                    let key = row_key(row, &snap);
+                    let selected = state.selected.as_deref() == Some(key.as_str());
+                    paint_row(ui, p, rect, row, &snap, resp.hovered(), selected);
+                    if row.open.is_some() && resp.clicked() {
+                        toggle = Some(key);
+                    } else {
+                        if resp.clicked() || resp.secondary_clicked() {
+                            state.selected = Some(key);
+                        }
+                        if resp.clicked() {
+                            cmds.extend(click(&row.node, &snap));
+                        }
+                        if double_clicked(&resp) {
+                            cmds.extend(activate(&row.node, &snap, tab.repo_path.as_path()));
+                        }
                     }
-                    if resp.clicked() {
-                        cmds.extend(click(&row.node, &snap));
+                    let resp = match &row.node {
+                        Node::Stash(_) | Node::Submodule(_) => resp.on_hover_text(&row.label),
+                        Node::Branch(b) => match snap.branches.get(*b) {
+                            Some(b) => resp.on_hover_text(branch_tip(b)),
+                            None => resp,
+                        },
+                        _ => resp,
+                    };
+                    if has_menu(&row.node) {
+                        resp.context_menu(|ui| menu(ui, &row.node, &snap, cmds, &tab.repo_path));
                     }
-                    if double_clicked(&resp) {
-                        cmds.extend(activate(&row.node, &snap, tab.repo_path.as_path()));
-                    }
+                    i += 1;
                 }
-                let resp = match &row.node {
-                    Node::Stash(_) | Node::Submodule(_) => resp.on_hover_text(&row.label),
-                    Node::Branch(b) => match snap.branches.get(*b) {
-                        Some(b) => resp.on_hover_text(branch_tip(b)),
-                        None => resp,
-                    },
-                    _ => resp,
-                };
-                if has_menu(&row.node) {
-                    resp.context_menu(|ui| menu(ui, &row.node, &snap, cmds, &tab.repo_path));
-                }
-                i += 1;
-            }
-        });
+            })
+    });
     if let Some(key) = toggle {
         state.toggle(key);
     }

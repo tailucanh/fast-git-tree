@@ -889,7 +889,14 @@ pub fn popup(ui: &mut Ui, button: &egui::Response, id: &str, add: impl FnOnce(&m
         |ui| {
             ui.set_min_width(170.0);
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().max_height(500.0).show(ui, add);
+                crate::widgets::scroll(ui, |ui, plain| {
+                    egui::ScrollArea::vertical()
+                        .max_height(500.0)
+                        .show(ui, |ui| {
+                            plain.apply(ui);
+                            add(ui)
+                        })
+                });
             });
         },
     );

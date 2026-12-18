@@ -208,85 +208,88 @@ pub fn show(ui: &mut egui::Ui, view: &mut BlameView, cx: &mut Cx<'_>) {
         .id_salt(("blame", &target.file, &target.rev))
         .drag_to_scroll(false)
         .auto_shrink([false, false]);
-    area.show_rows(ui, ROW_H, blame.lines.len(), |ui, range| {
-        let width = ui.available_width().max(content_w);
-        let size = Vec2::new(width, ROW_H * range.len() as f32);
-        let (block, resp) = ui.allocate_exact_size(size, Sense::click());
-        if let (true, Some(pos)) = (resp.clicked(), resp.interact_pointer_pos()) {
-            let k = ((pos.y - block.top()) / ROW_H).floor().max(0.0) as usize;
-            let row = (range.start + k).min(range.end.saturating_sub(1));
-            let commit = blame.lines[row].commit;
-            *selected = Some(commit);
-            let c = &blame.commits[commit];
-            if double_clicked(&resp) && c.is_committed() {
-                cx.cmds.push(Cmd::Jump(LogSel::Commit(c.oid.clone())));
-            }
-        }
-        // The columns stay in place while the code scrolls sideways.
-        let clip = ui.clip_rect();
-        let code = Rect::from_min_max(Pos2::new(clip.left() + gutter, clip.top()), clip.max);
-        let code_painter = ui.painter().with_clip_rect(code);
-        let painter = ui.painter().clone();
-        let line = egui::Stroke::new(1.0_f32, p.border);
-        for (k, row) in range.clone().enumerate() {
-            let l = &blame.lines[row];
-            let c = &blame.commits[l.commit];
-            let min = Pos2::new(clip.left(), block.top() + k as f32 * ROW_H);
-            let rect = Rect::from_min_size(min, Vec2::new(clip.width(), ROW_H));
-            if *selected == Some(l.commit) {
-                painter.rect_filled(rect, 0.0, p.bg_selected);
-            } else if shaded.get(row) == Some(&true) {
-                painter.rect_filled(rect, 0.0, p.bg_panel);
-            }
-            // Details once per block, and again on the first row shown.
-            let first = row == 0 || blame.lines[row - 1].commit != l.commit;
-            if first && row > 0 {
-                painter.hline(rect.x_range(), rect.top() + 0.5, line);
-            }
-            let y = rect.center().y;
-            if first || k == 0 {
-                let (id, author, date) = if c.is_committed() {
-                    (&c.oid[..7], c.author.as_str(), short_date(c.timestamp))
-                } else {
-                    ("", "Not committed yet", String::new())
-                };
-                let small = FontId::proportional(12.0);
-                let cells = [
-                    (id, fonts::code(), p.accent),
-                    (author, small.clone(), p.text_primary),
-                    (date.as_str(), small, p.text_muted),
-                ];
-                let mut x = clip.left() + 6.0;
-                for ((text, font, color), w) in cells.into_iter().zip(COLUMNS) {
-                    // The baseline of the interface font is a little lower.
-                    let dy = if x > clip.left() + 6.0 { -1.0 } else { 1.0 };
-                    let at = Pos2::new(x, y + dy);
-                    text_at(ui, &painter, at, text, font, color, w - 8.0);
-                    x += w;
+    crate::widgets::scroll(ui, |ui, plain| {
+        area.show_rows(ui, ROW_H, blame.lines.len(), |ui, range| {
+            plain.apply(ui);
+            let width = ui.available_width().max(content_w);
+            let size = Vec2::new(width, ROW_H * range.len() as f32);
+            let (block, resp) = ui.allocate_exact_size(size, Sense::click());
+            if let (true, Some(pos)) = (resp.clicked(), resp.interact_pointer_pos()) {
+                let k = ((pos.y - block.top()) / ROW_H).floor().max(0.0) as usize;
+                let row = (range.start + k).min(range.end.saturating_sub(1));
+                let commit = blame.lines[row].commit;
+                *selected = Some(commit);
+                let c = &blame.commits[commit];
+                if double_clicked(&resp) && c.is_committed() {
+                    cx.cmds.push(Cmd::Jump(LogSel::Commit(c.oid.clone())));
                 }
             }
-            painter.text(
-                Pos2::new(code.left() - 10.0, y + 1.0),
-                egui::Align2::RIGHT_CENTER,
-                row + 1,
-                font.clone(),
-                p.text_muted,
-            );
-            let galley = match galleys.get(&row) {
-                Some(g) => Arc::clone(g),
-                None => {
-                    let g = code_galley(ui, &l.content, &l.spans, p);
-                    if galleys.len() >= MAX_CACHED_GALLEYS {
-                        galleys.clear();
+            // The columns stay in place while the code scrolls sideways.
+            let clip = ui.clip_rect();
+            let code = Rect::from_min_max(Pos2::new(clip.left() + gutter, clip.top()), clip.max);
+            let code_painter = ui.painter().with_clip_rect(code);
+            let painter = ui.painter().clone();
+            let line = egui::Stroke::new(1.0_f32, p.border);
+            for (k, row) in range.clone().enumerate() {
+                let l = &blame.lines[row];
+                let c = &blame.commits[l.commit];
+                let min = Pos2::new(clip.left(), block.top() + k as f32 * ROW_H);
+                let rect = Rect::from_min_size(min, Vec2::new(clip.width(), ROW_H));
+                if *selected == Some(l.commit) {
+                    painter.rect_filled(rect, 0.0, p.bg_selected);
+                } else if shaded.get(row) == Some(&true) {
+                    painter.rect_filled(rect, 0.0, p.bg_panel);
+                }
+                // Details once per block, and again on the first row shown.
+                let first = row == 0 || blame.lines[row - 1].commit != l.commit;
+                if first && row > 0 {
+                    painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                }
+                let y = rect.center().y;
+                if first || k == 0 {
+                    let (id, author, date) = if c.is_committed() {
+                        (&c.oid[..7], c.author.as_str(), short_date(c.timestamp))
+                    } else {
+                        ("", "Not committed yet", String::new())
+                    };
+                    let small = FontId::proportional(12.0);
+                    let cells = [
+                        (id, fonts::code(), p.accent),
+                        (author, small.clone(), p.text_primary),
+                        (date.as_str(), small, p.text_muted),
+                    ];
+                    let mut x = clip.left() + 6.0;
+                    for ((text, font, color), w) in cells.into_iter().zip(COLUMNS) {
+                        // The baseline of the interface font is a little lower.
+                        let dy = if x > clip.left() + 6.0 { -1.0 } else { 1.0 };
+                        let at = Pos2::new(x, y + dy);
+                        text_at(ui, &painter, at, text, font, color, w - 8.0);
+                        x += w;
                     }
-                    galleys.insert(row, Arc::clone(&g));
-                    g
                 }
-            };
-            let at = Pos2::new(block.left() + gutter, y + 1.0 - galley.size().y * 0.5);
-            code_painter.galley(at, galley, p.text_primary);
-        }
-        painter.vline(code.left() - 4.0, clip.y_range(), line);
+                painter.text(
+                    Pos2::new(code.left() - 10.0, y + 1.0),
+                    egui::Align2::RIGHT_CENTER,
+                    row + 1,
+                    font.clone(),
+                    p.text_muted,
+                );
+                let galley = match galleys.get(&row) {
+                    Some(g) => Arc::clone(g),
+                    None => {
+                        let g = code_galley(ui, &l.content, &l.spans, p);
+                        if galleys.len() >= MAX_CACHED_GALLEYS {
+                            galleys.clear();
+                        }
+                        galleys.insert(row, Arc::clone(&g));
+                        g
+                    }
+                };
+                let at = Pos2::new(block.left() + gutter, y + 1.0 - galley.size().y * 0.5);
+                code_painter.galley(at, galley, p.text_primary);
+            }
+            painter.vline(code.left() - 4.0, clip.y_range(), line);
+        })
     });
 }
 

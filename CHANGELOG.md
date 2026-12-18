@@ -6,6 +6,10 @@
 
 - Bôi đen và copy chữ trong diff của commit: kéo chuột qua nhiều dòng, nháy đúp chọn từ, nháy ba lần chọn dòng, Shift+click, Ctrl+A, Ctrl+C và mục **Copy** ở menu chuột phải. Trong File Status, Ctrl+C copy các dòng đang chọn để stage.
 
+### Sửa
+
+- Thanh cuộn không nhìn thấy (vẫn kéo và cuộn chuột được): egui vẽ nó bằng màu nền của widget, trùng màu nền danh sách. Giờ mọi thanh cuộn (log, diff, danh sách file, sidebar, blame, rebase, hộp thoại, danh sách xổ xuống) có rãnh xám và tay kéo đậm dần khi rê chuột và khi kéo, như thanh cuộn của Windows.
+
 ## 0.2.0 - 2026-12-17
 
 Giao diện mới theo bố cục SourceTree, và những lệnh git còn thiếu ở bản đầu.

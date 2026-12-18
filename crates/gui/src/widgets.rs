@@ -177,17 +177,20 @@ pub fn combo<T: Copy + PartialEq>(
         .find(|(v, _)| *v == current)
         .map_or("", |&(_, l)| l);
     let mut picked = None;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(label)
-        .width(0.0)
-        .icon(combo_icon)
-        .show_ui(ui, |ui| {
-            for &(value, label) in choices {
-                if ui.selectable_label(value == current, label).clicked() && value != current {
-                    picked = Some(value);
+    popup_scroll(&ui.ctx().clone(), |plain| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(label)
+            .width(0.0)
+            .icon(combo_icon)
+            .show_ui(ui, |ui| {
+                plain.apply(ui);
+                for &(value, label) in choices {
+                    if ui.selectable_label(value == current, label).clicked() && value != current {
+                        picked = Some(value);
+                    }
                 }
-            }
-        });
+            });
+    });
     picked
 }
 
@@ -227,4 +230,83 @@ pub fn placeholder(ui: &mut Ui, text: &str, p: &AppPalette) {
         p.text_faint,
     );
     ui.allocate_rect(rect, Sense::hover());
+}
+
+/// The style fields a scroll bar is painted with, as they are for ordinary widgets.
+#[derive(Clone, Copy)]
+pub struct Plain {
+    track: Color32,
+    fills: [Color32; 3],
+}
+
+impl Plain {
+    /// Gives a scroll area's content the normal widget colours back.
+    pub fn apply(self, ui: &mut Ui) {
+        let v = ui.visuals_mut();
+        v.extreme_bg_color = self.track;
+        let [inactive, hovered, active] = self.fills;
+        v.widgets.inactive.bg_fill = inactive;
+        v.widgets.hovered.bg_fill = hovered;
+        v.widgets.active.bg_fill = active;
+    }
+}
+
+/// Switches `v` to scroll bar colours like Windows' own (grey track, darker handle that darkens
+/// again on hover and drag) and returns what it had.
+fn bar_visuals(v: &mut egui::Visuals) -> Plain {
+    let plain = Plain {
+        track: v.extreme_bg_color,
+        fills: [
+            v.widgets.inactive.bg_fill,
+            v.widgets.hovered.bg_fill,
+            v.widgets.active.bg_fill,
+        ],
+    };
+    let rgb = Color32::from_rgb;
+    let (track, handle, hover, drag) = if v.dark_mode {
+        (
+            rgb(0x23, 0x27, 0x2e),
+            rgb(0x4d, 0x54, 0x60),
+            rgb(0x67, 0x6f, 0x7d),
+            rgb(0x8a, 0x93, 0xa2),
+        )
+    } else {
+        (
+            rgb(0xf0, 0xf0, 0xf0),
+            rgb(0xcd, 0xcd, 0xcd),
+            rgb(0xa6, 0xa6, 0xa6),
+            rgb(0x78, 0x78, 0x78),
+        )
+    };
+    v.extreme_bg_color = track;
+    v.widgets.inactive.bg_fill = handle;
+    v.widgets.hovered.bg_fill = hover;
+    v.widgets.active.bg_fill = drag;
+    plain
+}
+
+/// Shows a scroll area with scroll bars that can be seen.
+///
+/// egui paints the bar's track in `extreme_bg_color` and its handle in the widgets' `bg_fill`,
+/// which the theme sets to the card colour (white boxes for checkboxes and text fields), so the
+/// bars vanished on every list. `show` runs with bar colours and must call `plain.apply(ui)`
+/// first thing inside the area's content.
+pub fn scroll<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui, Plain) -> R) -> R {
+    let normal = ui.style().clone();
+    let plain = bar_visuals(ui.visuals_mut());
+    let out = show(ui, plain);
+    ui.set_style(normal);
+    out
+}
+
+/// Like [`scroll`] for the scroll area egui puts in a combo box's list: popups take the
+/// context's style, not the parent's, so that is switched while `show` runs.
+pub fn popup_scroll<R>(ctx: &egui::Context, show: impl FnOnce(Plain) -> R) -> R {
+    let normal = ctx.style();
+    let mut bars = (*normal).clone();
+    let plain = bar_visuals(&mut bars.visuals);
+    ctx.set_style(bars);
+    let out = show(plain);
+    ctx.set_style(normal);
+    out
 }

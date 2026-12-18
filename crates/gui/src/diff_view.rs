@@ -618,219 +618,229 @@ impl VirtualDiffView {
 
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            area.show_viewport(ui, |ui, viewport| {
-                let width = ui.available_width().max(content_w);
-                let size = Vec2::new(width, self.content_height());
-                let (block, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-                let range = self.row_at(viewport.min.y)..self.row_at(viewport.max.y) + 1;
-                if selectable {
-                    let modifiers = crate::file_tree::click_modifiers(ui);
-                    // A drag selects from the row it was pressed on, not where it is now.
-                    let pressed_at = if resp.drag_started() {
-                        ui.input(|i| i.pointer.press_origin())
-                    } else if resp.clicked() {
-                        resp.interact_pointer_pos()
+            crate::widgets::scroll(ui, |ui, plain| {
+                area.show_viewport(ui, |ui, viewport| {
+                    plain.apply(ui);
+                    let width = ui.available_width().max(content_w);
+                    let size = Vec2::new(width, self.content_height());
+                    let (block, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                    let range = self.row_at(viewport.min.y)..self.row_at(viewport.max.y) + 1;
+                    if selectable {
+                        let modifiers = crate::file_tree::click_modifiers(ui);
+                        // A drag selects from the row it was pressed on, not where it is now.
+                        let pressed_at = if resp.drag_started() {
+                            ui.input(|i| i.pointer.press_origin())
+                        } else if resp.clicked() {
+                            resp.interact_pointer_pos()
+                        } else {
+                            None
+                        };
+                        if let Some(pos) = pressed_at {
+                            self.click_row(self.row_at(pos.y - block.top()), modifiers);
+                            resp.request_focus();
+                        } else if resp.dragged()
+                            && let Some(pos) = resp.interact_pointer_pos()
+                            && let Some(anchor) = self.selection.as_ref().map(|s| s.anchor)
+                        {
+                            self.select_range(anchor, self.row_at(pos.y - block.top()));
+                            // Keep extending past the edge of the viewport.
+                            let clip = ui.clip_rect();
+                            if pos.y < clip.top() + LINE_H || pos.y > clip.bottom() - LINE_H {
+                                ui.scroll_to_rect(
+                                    Rect::from_center_size(pos, Vec2::splat(1.0)),
+                                    None,
+                                );
+                            }
+                        }
                     } else {
-                        None
-                    };
-                    if let Some(pos) = pressed_at {
-                        self.click_row(self.row_at(pos.y - block.top()), modifiers);
-                        resp.request_focus();
-                    } else if resp.dragged()
-                        && let Some(pos) = resp.interact_pointer_pos()
-                        && let Some(anchor) = self.selection.as_ref().map(|s| s.anchor)
-                    {
-                        self.select_range(anchor, self.row_at(pos.y - block.top()));
-                        // Keep extending past the edge of the viewport.
-                        let clip = ui.clip_rect();
-                        if pos.y < clip.top() + LINE_H || pos.y > clip.bottom() - LINE_H {
-                            ui.scroll_to_rect(Rect::from_center_size(pos, Vec2::splat(1.0)), None);
-                        }
-                    }
-                } else {
-                    let code_x = block.left() + gutter + 1.0;
-                    self.select_text(ui, palette, &resp, block.top(), code_x);
-                    let over_code = resp.hover_pos().is_some_and(|p| {
-                        p.x >= ui.clip_rect().left() + gutter
-                            && self.line_text(self.row_at(p.y - block.top())).is_some()
-                    });
-                    if over_code {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                    }
-                }
-                if resp.has_focus() {
-                    let (copy, all) = ui.input(|i| {
-                        let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
-                        (copy, i.modifiers.command && i.key_pressed(egui::Key::A))
-                    });
-                    if all && !selectable {
-                        self.text_selection = Some(TextSelection {
-                            anchor: TextPos { row: 0, col: 0 },
-                            head: self.text_end(),
+                        let code_x = block.left() + gutter + 1.0;
+                        self.select_text(ui, palette, &resp, block.top(), code_x);
+                        let over_code = resp.hover_pos().is_some_and(|p| {
+                            p.x >= ui.clip_rect().left() + gutter
+                                && self.line_text(self.row_at(p.y - block.top())).is_some()
                         });
+                        if over_code {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                        }
                     }
-                    if copy && let Some(text) = self.copy_text() {
-                        ui.ctx().copy_text(text);
+                    if resp.has_focus() {
+                        let (copy, all) = ui.input(|i| {
+                            let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                            (copy, i.modifiers.command && i.key_pressed(egui::Key::A))
+                        });
+                        if all && !selectable {
+                            self.text_selection = Some(TextSelection {
+                                anchor: TextPos { row: 0, col: 0 },
+                                head: self.text_end(),
+                            });
+                        }
+                        if copy && let Some(text) = self.copy_text() {
+                            ui.ctx().copy_text(text);
+                        }
                     }
-                }
-                let clip = ui.clip_rect();
-                let visible_right = clip.right().min(block.right());
-                let painter = ui.painter().clone();
-                let code_left = clip.left() + gutter;
-                let code_clip = Rect::from_min_max(Pos2::new(code_left, clip.top()), clip.max);
-                let code_painter = painter.with_clip_rect(code_clip);
-                let line = egui::Stroke::new(1.0_f32, palette.border);
+                    let clip = ui.clip_rect();
+                    let visible_right = clip.right().min(block.right());
+                    let painter = ui.painter().clone();
+                    let code_left = clip.left() + gutter;
+                    let code_clip = Rect::from_min_max(Pos2::new(code_left, clip.top()), clip.max);
+                    let code_painter = painter.with_clip_rect(code_clip);
+                    let line = egui::Stroke::new(1.0_f32, palette.border);
 
-                for row in range {
-                    let (top, bottom) = (self.tops[row], self.tops[row + 1]);
-                    let rect = Rect::from_x_y_ranges(
-                        clip.left()..=visible_right,
-                        block.top() + top..=block.top() + bottom,
-                    );
-                    let galley = self.row_galley(ui, row, palette);
-                    let y = rect.center().y - galley.size().y * 0.5;
-                    match self.rows[row] {
-                        RowRef::File(fi) => {
-                            painter.rect_filled(rect, 0.0, palette.bg_panel);
-                            if let Some(kind) = self.file(fi).map(|f| f.kind) {
-                                let at = Pos2::new(rect.left() + 12.0, rect.center().y);
-                                let color = palette.change_badge_color(kind);
-                                icons::paint_change(&painter, at, kind, color);
+                    for row in range {
+                        let (top, bottom) = (self.tops[row], self.tops[row + 1]);
+                        let rect = Rect::from_x_y_ranges(
+                            clip.left()..=visible_right,
+                            block.top() + top..=block.top() + bottom,
+                        );
+                        let galley = self.row_galley(ui, row, palette);
+                        let y = rect.center().y - galley.size().y * 0.5;
+                        match self.rows[row] {
+                            RowRef::File(fi) => {
+                                painter.rect_filled(rect, 0.0, palette.bg_panel);
+                                if let Some(kind) = self.file(fi).map(|f| f.kind) {
+                                    let at = Pos2::new(rect.left() + 12.0, rect.center().y);
+                                    let color = palette.change_badge_color(kind);
+                                    icons::paint_change(&painter, at, kind, color);
+                                }
+                                if row > 0 {
+                                    painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                                }
+                                painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+                                let at = Pos2::new(rect.left() + 22.0, y);
+                                painter.galley(at, galley, palette.text_primary);
                             }
-                            if row > 0 {
-                                painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                            RowRef::Hunk(_, hi) => {
+                                if hi > 0 {
+                                    painter.hline(rect.x_range(), rect.top() + 0.5, line);
+                                }
+                                painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+                                let at = Pos2::new(code_left + 5.0, y);
+                                painter.galley(at, galley, palette.text_primary);
                             }
-                            painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
-                            let at = Pos2::new(rect.left() + 22.0, y);
-                            painter.galley(at, galley, palette.text_primary);
+                            RowRef::Line(fi, hi, li) => {
+                                let Some(l) = self.line(fi, hi, li) else {
+                                    continue;
+                                };
+                                let y = y + 1.0;
+                                let bg = match l.kind {
+                                    DiffLineKind::Addition => Some(palette.diff_add_bg),
+                                    DiffLineKind::Deletion => Some(palette.diff_del_bg),
+                                    _ => None,
+                                };
+                                if let Some(bg) = bg {
+                                    code_painter.rect_filled(rect, 0.0, bg);
+                                }
+                                if self.is_selected(row) {
+                                    painter.rect_filled(rect, 0.0, palette.diff_selected_bg);
+                                    let mark =
+                                        Rect::from_min_size(rect.min, Vec2::new(3.0, LINE_H));
+                                    painter.rect_filled(mark, 0.0, palette.accent);
+                                }
+                                for (k, n) in [l.old_lineno, l.new_lineno].into_iter().enumerate() {
+                                    if let Some(n) = n {
+                                        let x = rect.left() + 3.0 + k as f32 * number_w;
+                                        painter.text(
+                                            Pos2::new(x, y),
+                                            egui::Align2::LEFT_TOP,
+                                            n,
+                                            code.clone(),
+                                            palette.text_faint,
+                                        );
+                                    }
+                                }
+                                let at = Pos2::new(block.left() + gutter + 1.0, y);
+                                if let Some((from, to)) = self.text_span(row) {
+                                    let x = |col: usize| {
+                                        let cursor = egui::text::CCursor::new(col + MARKER_CHARS);
+                                        at.x + galley.pos_from_ccursor(cursor).left()
+                                    };
+                                    let len = l.content.chars().count();
+                                    // A selected line break shows as a little extra past the end.
+                                    let right = to.map_or(x(len) + char_w * 0.6, x);
+                                    let span =
+                                        Rect::from_x_y_ranges(x(from)..=right, rect.y_range());
+                                    code_painter.rect_filled(span, 0.0, selection_bg);
+                                }
+                                code_painter.galley(at, galley, palette.text_primary);
+                            }
                         }
-                        RowRef::Hunk(_, hi) => {
-                            if hi > 0 {
-                                painter.hline(rect.x_range(), rect.top() + 0.5, line);
-                            }
-                            painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
-                            let at = Pos2::new(code_left + 5.0, y);
-                            painter.galley(at, galley, palette.text_primary);
+                        if !matches!(self.rows[row], RowRef::File(_)) {
+                            painter.vline(code_left - 0.5, rect.y_range(), line);
                         }
-                        RowRef::Line(fi, hi, li) => {
-                            let Some(l) = self.line(fi, hi, li) else {
-                                continue;
+
+                        let clicked =
+                            self.header_buttons(ui, row, rect, visible_right, palette, mode);
+                        if clicked.is_some() {
+                            action = clicked;
+                        }
+                    }
+                    let end = block.top() + self.content_height();
+                    if end < clip.bottom() && matches!(self.rows.last(), Some(RowRef::Line(..))) {
+                        painter.vline(code_left - 0.5, end..=clip.bottom(), line);
+                    }
+
+                    if resp.secondary_clicked()
+                        && let Some(pos) = resp.interact_pointer_pos()
+                    {
+                        self.menu_row = Some(self.row_at(pos.y - block.top()));
+                    }
+                    resp.context_menu(|ui| {
+                        if let Some(text) = self.copy_text() {
+                            let label = if self.text_selection.is_some_and(|s| s.range().is_some())
+                            {
+                                "Copy"
+                            } else {
+                                "Copy selected lines"
                             };
-                            let y = y + 1.0;
-                            let bg = match l.kind {
-                                DiffLineKind::Addition => Some(palette.diff_add_bg),
-                                DiffLineKind::Deletion => Some(palette.diff_del_bg),
-                                _ => None,
+                            if ui.button(label).clicked() {
+                                ui.ctx().copy_text(text);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                        }
+                        if let Some(s) = self.selection.as_ref()
+                            && selectable
+                            && let Some(patch) = self
+                                .file(s.file)
+                                .and_then(|f| f.hunks.get(s.hunk as usize))
+                                .map(|h| h.raw_patch.clone())
+                        {
+                            let lines: Vec<usize> = s.lines.iter().map(|&l| l as usize).collect();
+                            let modes: &[(&str, LineMode)] = if mode == DiffMode::Staged {
+                                &[("Unstage selected lines", LineMode::Unstage)]
+                            } else {
+                                &[
+                                    ("Stage selected lines", LineMode::Stage),
+                                    ("Discard selected lines", LineMode::Discard),
+                                ]
                             };
-                            if let Some(bg) = bg {
-                                code_painter.rect_filled(rect, 0.0, bg);
-                            }
-                            if self.is_selected(row) {
-                                painter.rect_filled(rect, 0.0, palette.diff_selected_bg);
-                                let mark = Rect::from_min_size(rect.min, Vec2::new(3.0, LINE_H));
-                                painter.rect_filled(mark, 0.0, palette.accent);
-                            }
-                            for (k, n) in [l.old_lineno, l.new_lineno].into_iter().enumerate() {
-                                if let Some(n) = n {
-                                    let x = rect.left() + 3.0 + k as f32 * number_w;
-                                    painter.text(
-                                        Pos2::new(x, y),
-                                        egui::Align2::LEFT_TOP,
-                                        n,
-                                        code.clone(),
-                                        palette.text_faint,
-                                    );
+                            for &(label, mode) in modes {
+                                if ui.button(label).clicked() {
+                                    action = Some(DiffAction::Lines {
+                                        raw_patch: patch.clone(),
+                                        lines: lines.clone(),
+                                        mode,
+                                    });
+                                    ui.close_menu();
                                 }
                             }
-                            let at = Pos2::new(block.left() + gutter + 1.0, y);
-                            if let Some((from, to)) = self.text_span(row) {
-                                let x = |col: usize| {
-                                    let cursor = egui::text::CCursor::new(col + MARKER_CHARS);
-                                    at.x + galley.pos_from_ccursor(cursor).left()
-                                };
-                                let len = l.content.chars().count();
-                                // A selected line break shows as a little extra past the end.
-                                let right = to.map_or(x(len) + char_w * 0.6, x);
-                                let span = Rect::from_x_y_ranges(x(from)..=right, rect.y_range());
-                                code_painter.rect_filled(span, 0.0, selection_bg);
-                            }
-                            code_painter.galley(at, galley, palette.text_primary);
+                            ui.separator();
                         }
-                    }
-                    if !matches!(self.rows[row], RowRef::File(_)) {
-                        painter.vline(code_left - 0.5, rect.y_range(), line);
-                    }
-
-                    let clicked = self.header_buttons(ui, row, rect, visible_right, palette, mode);
-                    if clicked.is_some() {
-                        action = clicked;
-                    }
-                }
-                let end = block.top() + self.content_height();
-                if end < clip.bottom() && matches!(self.rows.last(), Some(RowRef::Line(..))) {
-                    painter.vline(code_left - 0.5, end..=clip.bottom(), line);
-                }
-
-                if resp.secondary_clicked()
-                    && let Some(pos) = resp.interact_pointer_pos()
-                {
-                    self.menu_row = Some(self.row_at(pos.y - block.top()));
-                }
-                resp.context_menu(|ui| {
-                    if let Some(text) = self.copy_text() {
-                        let label = if self.text_selection.is_some_and(|s| s.range().is_some()) {
-                            "Copy"
-                        } else {
-                            "Copy selected lines"
-                        };
-                        if ui.button(label).clicked() {
+                        let row = self.menu_row;
+                        if let Some(text) = row.and_then(|r| self.row_text(r))
+                            && ui.button("Copy line").clicked()
+                        {
                             ui.ctx().copy_text(text);
                             ui.close_menu();
                         }
-                        ui.separator();
-                    }
-                    if let Some(s) = self.selection.as_ref()
-                        && selectable
-                        && let Some(patch) = self
-                            .file(s.file)
-                            .and_then(|f| f.hunks.get(s.hunk as usize))
-                            .map(|h| h.raw_patch.clone())
-                    {
-                        let lines: Vec<usize> = s.lines.iter().map(|&l| l as usize).collect();
-                        let modes: &[(&str, LineMode)] = if mode == DiffMode::Staged {
-                            &[("Unstage selected lines", LineMode::Unstage)]
-                        } else {
-                            &[
-                                ("Stage selected lines", LineMode::Stage),
-                                ("Discard selected lines", LineMode::Discard),
-                            ]
-                        };
-                        for &(label, mode) in modes {
-                            if ui.button(label).clicked() {
-                                action = Some(DiffAction::Lines {
-                                    raw_patch: patch.clone(),
-                                    lines: lines.clone(),
-                                    mode,
-                                });
-                                ui.close_menu();
-                            }
+                        if let Some(path) = row.and_then(|r| self.row_path(r))
+                            && ui.button("Copy file path").clicked()
+                        {
+                            ui.ctx().copy_text(path);
+                            ui.close_menu();
                         }
-                        ui.separator();
-                    }
-                    let row = self.menu_row;
-                    if let Some(text) = row.and_then(|r| self.row_text(r))
-                        && ui.button("Copy line").clicked()
-                    {
-                        ui.ctx().copy_text(text);
-                        ui.close_menu();
-                    }
-                    if let Some(path) = row.and_then(|r| self.row_path(r))
-                        && ui.button("Copy file path").clicked()
-                    {
-                        ui.ctx().copy_text(path);
-                        ui.close_menu();
-                    }
-                });
+                    });
+                })
             });
         });
 

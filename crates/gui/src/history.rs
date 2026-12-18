@@ -491,10 +491,15 @@ fn commit_pane(
         top.painter().rect_filled(area, 0.0, cx.p.bg_card);
         let area = bottom.max_rect();
         bottom.painter().rect_filled(area, 0.0, cx.p.bg_card);
-        ScrollArea::vertical()
-            .id_salt((pane.id, "details"))
-            .auto_shrink([false, false])
-            .show(top, |ui| details(ui, pane.sel.as_ref(), snap, found, cx));
+        crate::widgets::scroll(top, |ui, plain| {
+            ScrollArea::vertical()
+                .id_salt((pane.id, "details"))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    plain.apply(ui);
+                    details(ui, pane.sel.as_ref(), snap, found, cx);
+                })
+        });
         load = files(bottom, pane, snap, cx);
     });
 

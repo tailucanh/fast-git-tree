@@ -337,229 +337,245 @@ pub fn show_list(
         _ => vec![idx],
     };
 
-    ScrollArea::vertical()
-        .id_salt(id_salt)
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for row in &rows[range] {
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-                let painter = ui.painter_at(rect);
-                let is_sel = matches!(row, TreeRow::File { idx, .. } if is_selected(*idx));
-                if is_sel {
-                    painter.rect_filled(rect, 0.0, palette.bg_selected);
-                } else if resp.hovered() {
-                    painter.rect_filled(rect, 0.0, palette.bg_hover);
-                }
-                // Buttons at the right end of the row under the pointer.
-                let show_buttons = ui.rect_contains_pointer(rect);
-                let mut right = rect.right() - 4.0;
-                let mut button = |ui: &mut egui::Ui, text: &str, tip: &str| {
-                    if !show_buttons {
-                        return false;
-                    }
-                    let r = Rect::from_min_size(
-                        Pos2::new(right - 20.0, rect.top() + 3.0),
-                        Vec2::new(20.0, ROW_H - 6.0),
+    crate::widgets::scroll(ui, |ui, plain| {
+        ScrollArea::vertical()
+            .id_salt(id_salt)
+            .auto_shrink([false, false])
+            .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                plain.apply(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for row in &rows[range] {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), ROW_H),
+                        Sense::click(),
                     );
-                    right -= 23.0;
-                    widgets::small_button(ui, r, text, palette)
-                        .on_hover_text(tip)
-                        .clicked()
-                };
-                let row_files = || match row {
-                    TreeRow::Dir { files, .. } => files.clone(),
-                    TreeRow::File { idx, .. } => targets(*idx),
-                };
-                let is_dir = matches!(row, TreeRow::Dir { .. });
-                match buttons {
-                    RowButtons::None => {}
-                    RowButtons::Unstage => {
-                        if button(
-                            ui,
-                            "−",
-                            if is_dir {
-                                "Unstage folder"
-                            } else {
-                                "Unstage file"
-                            },
-                        ) {
-                            event = Some(ListEvent::Primary(row_files()));
+                    let painter = ui.painter_at(rect);
+                    let is_sel = matches!(row, TreeRow::File { idx, .. } if is_selected(*idx));
+                    if is_sel {
+                        painter.rect_filled(rect, 0.0, palette.bg_selected);
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 0.0, palette.bg_hover);
+                    }
+                    // Buttons at the right end of the row under the pointer.
+                    let show_buttons = ui.rect_contains_pointer(rect);
+                    let mut right = rect.right() - 4.0;
+                    let mut button = |ui: &mut egui::Ui, text: &str, tip: &str| {
+                        if !show_buttons {
+                            return false;
+                        }
+                        let r = Rect::from_min_size(
+                            Pos2::new(right - 20.0, rect.top() + 3.0),
+                            Vec2::new(20.0, ROW_H - 6.0),
+                        );
+                        right -= 23.0;
+                        widgets::small_button(ui, r, text, palette)
+                            .on_hover_text(tip)
+                            .clicked()
+                    };
+                    let row_files = || match row {
+                        TreeRow::Dir { files, .. } => files.clone(),
+                        TreeRow::File { idx, .. } => targets(*idx),
+                    };
+                    let is_dir = matches!(row, TreeRow::Dir { .. });
+                    match buttons {
+                        RowButtons::None => {}
+                        RowButtons::Unstage => {
+                            if button(
+                                ui,
+                                "−",
+                                if is_dir {
+                                    "Unstage folder"
+                                } else {
+                                    "Unstage file"
+                                },
+                            ) {
+                                event = Some(ListEvent::Primary(row_files()));
+                            }
+                        }
+                        RowButtons::StageDiscard => {
+                            if button(ui, "+", if is_dir { "Stage folder" } else { "Stage file" }) {
+                                event = Some(ListEvent::Primary(row_files()));
+                            }
+                            if let TreeRow::File { idx, .. } = row
+                                && button(ui, "↺", "Discard changes")
+                            {
+                                event = Some(ListEvent::Discard(targets(*idx)));
+                            }
                         }
                     }
-                    RowButtons::StageDiscard => {
-                        if button(ui, "+", if is_dir { "Stage folder" } else { "Stage file" }) {
-                            event = Some(ListEvent::Primary(row_files()));
-                        }
-                        if let TreeRow::File { idx, .. } = row
-                            && button(ui, "↺", "Discard changes")
-                        {
-                            event = Some(ListEvent::Discard(targets(*idx)));
-                        }
-                    }
-                }
-                let depth = match row {
-                    TreeRow::Dir { depth, .. } | TreeRow::File { depth, .. } => *depth,
-                };
-                let mut tx = rect.left() + 4.0 + f32::from(depth) * INDENT;
-                let cy = rect.center().y;
-                match row {
-                    TreeRow::Dir {
-                        path,
-                        label,
-                        collapsed,
-                        ..
-                    } => {
-                        let chevron = Pos2::new(tx + 5.0, cy);
-                        icons::paint_chevron(&painter, chevron, *collapsed, palette.text_primary);
-                        tx += 18.0;
-                        let folder = Pos2::new(tx, cy);
-                        icons::paint_folder(&painter, folder, !*collapsed, palette.icon_dark);
-                        tx += 22.0;
-                        widgets::text_at(
-                            ui,
-                            &painter,
-                            Pos2::new(tx, cy),
+                    let depth = match row {
+                        TreeRow::Dir { depth, .. } | TreeRow::File { depth, .. } => *depth,
+                    };
+                    let mut tx = rect.left() + 4.0 + f32::from(depth) * INDENT;
+                    let cy = rect.center().y;
+                    match row {
+                        TreeRow::Dir {
+                            path,
                             label,
-                            font.clone(),
-                            palette.text_primary,
-                            right - tx - 4.0,
-                        );
-                        if resp.clicked() {
-                            toggle = Some(path.clone());
-                        }
-                    }
-                    TreeRow::File { idx, .. } => {
-                        let Some(item) = items.get(*idx) else {
-                            continue;
-                        };
-                        // Under a folder: aligned with the folder's icon.
-                        if mode == ListMode::Tree {
+                            collapsed,
+                            ..
+                        } => {
+                            let chevron = Pos2::new(tx + 5.0, cy);
+                            icons::paint_chevron(
+                                &painter,
+                                chevron,
+                                *collapsed,
+                                palette.text_primary,
+                            );
                             tx += 18.0;
+                            let folder = Pos2::new(tx, cy);
+                            icons::paint_folder(&painter, folder, !*collapsed, palette.icon_dark);
+                            tx += 22.0;
+                            widgets::text_at(
+                                ui,
+                                &painter,
+                                Pos2::new(tx, cy),
+                                label,
+                                font.clone(),
+                                palette.text_primary,
+                                right - tx - 4.0,
+                            );
+                            if resp.clicked() {
+                                toggle = Some(path.clone());
+                            }
                         }
-                        icons::paint_change(
-                            &painter,
-                            Pos2::new(tx + 7.0, cy),
-                            item.kind,
-                            palette.change_badge_color(item.kind),
-                        );
-                        tx += 22.0;
-                        let shown = match mode {
-                            ListMode::Tree => item.path.rsplit('/').next().unwrap_or(item.path),
-                            ListMode::Flat => item.path,
-                        };
-                        let color = if item.dim {
-                            palette.text_muted
-                        } else {
-                            palette.text_primary
-                        };
-                        let mut job = egui::text::LayoutJob::single_section(
-                            shown.to_string(),
-                            egui::TextFormat {
-                                font_id: font.clone(),
-                                color,
-                                italics: item.dim,
-                                ..Default::default()
-                            },
-                        );
-                        job.wrap.max_width = (right - tx - 4.0).max(10.0);
-                        job.wrap.max_rows = 1;
-                        job.wrap.break_anywhere = true;
-                        let g = ui.fonts(|f| f.layout_job(job));
-                        painter.galley(Pos2::new(tx, cy - g.size().y * 0.5), g, color);
-                        let resp = if mode == ListMode::Tree {
-                            resp.on_hover_text(item.path)
-                        } else {
-                            resp
-                        };
-                        if resp.clicked() {
-                            event = Some(ListEvent::Selection(apply_click(
-                                rows,
-                                items,
-                                selection,
-                                *idx,
-                                modifiers.shift,
-                                modifiers.command,
-                            )));
-                        }
-                        // Right-click on a file outside the selection selects it first.
-                        if resp.secondary_clicked() && !is_selected(*idx) {
-                            event = Some(ListEvent::Selection(ListSelection::single(item.path)));
-                        }
-                        resp.context_menu(|ui| {
-                            let t = targets(*idx);
-                            let n = t.len();
-                            let files = if n == 1 {
-                                "file".to_string()
-                            } else {
-                                format!("{n} files")
+                        TreeRow::File { idx, .. } => {
+                            let Some(item) = items.get(*idx) else {
+                                continue;
                             };
-                            let mut command = |ui: &mut egui::Ui, text: &str, cmd: FileCommand| {
-                                if ui.button(text).clicked() {
-                                    event = Some(ListEvent::Menu(cmd, t.clone()));
+                            // Under a folder: aligned with the folder's icon.
+                            if mode == ListMode::Tree {
+                                tx += 18.0;
+                            }
+                            icons::paint_change(
+                                &painter,
+                                Pos2::new(tx + 7.0, cy),
+                                item.kind,
+                                palette.change_badge_color(item.kind),
+                            );
+                            tx += 22.0;
+                            let shown = match mode {
+                                ListMode::Tree => item.path.rsplit('/').next().unwrap_or(item.path),
+                                ListMode::Flat => item.path,
+                            };
+                            let color = if item.dim {
+                                palette.text_muted
+                            } else {
+                                palette.text_primary
+                            };
+                            let mut job = egui::text::LayoutJob::single_section(
+                                shown.to_string(),
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color,
+                                    italics: item.dim,
+                                    ..Default::default()
+                                },
+                            );
+                            job.wrap.max_width = (right - tx - 4.0).max(10.0);
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            let g = ui.fonts(|f| f.layout_job(job));
+                            painter.galley(Pos2::new(tx, cy - g.size().y * 0.5), g, color);
+                            let resp = if mode == ListMode::Tree {
+                                resp.on_hover_text(item.path)
+                            } else {
+                                resp
+                            };
+                            if resp.clicked() {
+                                event = Some(ListEvent::Selection(apply_click(
+                                    rows,
+                                    items,
+                                    selection,
+                                    *idx,
+                                    modifiers.shift,
+                                    modifiers.command,
+                                )));
+                            }
+                            // Right-click on a file outside the selection selects it first.
+                            if resp.secondary_clicked() && !is_selected(*idx) {
+                                event =
+                                    Some(ListEvent::Selection(ListSelection::single(item.path)));
+                            }
+                            resp.context_menu(|ui| {
+                                let t = targets(*idx);
+                                let n = t.len();
+                                let files = if n == 1 {
+                                    "file".to_string()
+                                } else {
+                                    format!("{n} files")
+                                };
+                                let mut command =
+                                    |ui: &mut egui::Ui, text: &str, cmd: FileCommand| {
+                                        if ui.button(text).clicked() {
+                                            event = Some(ListEvent::Menu(cmd, t.clone()));
+                                            ui.close_menu();
+                                        }
+                                    };
+                                command(ui, "Open", FileCommand::Open);
+                                command(ui, "Show in Explorer", FileCommand::ShowInExplorer);
+                                let kind = items.get(*idx).map(|i| i.kind);
+                                let conflicted = kind == Some(FileChangeKind::Conflicted);
+                                if !conflicted && kind != Some(FileChangeKind::Untracked) {
+                                    command(ui, "External Diff", FileCommand::ExternalDiff);
+                                }
+                                ui.separator();
+                                if conflicted {
+                                    command(ui, "External Merge Tool", FileCommand::ExternalMerge);
+                                    command(ui, "Resolve Using 'Mine'", FileCommand::ResolveMine);
+                                    command(
+                                        ui,
+                                        "Resolve Using 'Theirs'",
+                                        FileCommand::ResolveTheirs,
+                                    );
+                                    command(ui, "Mark Resolved", FileCommand::MarkResolved);
+                                    ui.separator();
+                                }
+                                if matches!(buttons, RowButtons::StageDiscard) {
+                                    command(ui, "Ignore…", FileCommand::Ignore);
+                                    command(ui, "Stop Tracking", FileCommand::StopTracking);
+                                }
+                                if !matches!(buttons, RowButtons::None) && !conflicted {
+                                    command(ui, "Create Patch…", FileCommand::SavePatch);
+                                }
+                                command(ui, "Log Selected…", FileCommand::Log);
+                                command(ui, "Blame Selected…", FileCommand::Blame);
+                                ui.separator();
+                                match buttons {
+                                    RowButtons::None => {}
+                                    RowButtons::Unstage => {
+                                        if ui.button(format!("Unstage {files}")).clicked() {
+                                            event = Some(ListEvent::Primary(t.clone()));
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    RowButtons::StageDiscard => {
+                                        if ui.button(format!("Stage {files}")).clicked() {
+                                            event = Some(ListEvent::Primary(t.clone()));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button(format!("Discard {files}…")).clicked() {
+                                            event = Some(ListEvent::Discard(t.clone()));
+                                            ui.close_menu();
+                                        }
+                                    }
+                                }
+                                let label = if n == 1 { "Copy path" } else { "Copy paths" };
+                                if ui.button(label).clicked() {
+                                    let text: Vec<&str> = t
+                                        .iter()
+                                        .filter_map(|&i| items.get(i))
+                                        .map(|i| i.path)
+                                        .collect();
+                                    ui.ctx().copy_text(text.join("\n"));
                                     ui.close_menu();
                                 }
-                            };
-                            command(ui, "Open", FileCommand::Open);
-                            command(ui, "Show in Explorer", FileCommand::ShowInExplorer);
-                            let kind = items.get(*idx).map(|i| i.kind);
-                            let conflicted = kind == Some(FileChangeKind::Conflicted);
-                            if !conflicted && kind != Some(FileChangeKind::Untracked) {
-                                command(ui, "External Diff", FileCommand::ExternalDiff);
-                            }
-                            ui.separator();
-                            if conflicted {
-                                command(ui, "External Merge Tool", FileCommand::ExternalMerge);
-                                command(ui, "Resolve Using 'Mine'", FileCommand::ResolveMine);
-                                command(ui, "Resolve Using 'Theirs'", FileCommand::ResolveTheirs);
-                                command(ui, "Mark Resolved", FileCommand::MarkResolved);
-                                ui.separator();
-                            }
-                            if matches!(buttons, RowButtons::StageDiscard) {
-                                command(ui, "Ignore…", FileCommand::Ignore);
-                                command(ui, "Stop Tracking", FileCommand::StopTracking);
-                            }
-                            if !matches!(buttons, RowButtons::None) && !conflicted {
-                                command(ui, "Create Patch…", FileCommand::SavePatch);
-                            }
-                            command(ui, "Log Selected…", FileCommand::Log);
-                            command(ui, "Blame Selected…", FileCommand::Blame);
-                            ui.separator();
-                            match buttons {
-                                RowButtons::None => {}
-                                RowButtons::Unstage => {
-                                    if ui.button(format!("Unstage {files}")).clicked() {
-                                        event = Some(ListEvent::Primary(t.clone()));
-                                        ui.close_menu();
-                                    }
-                                }
-                                RowButtons::StageDiscard => {
-                                    if ui.button(format!("Stage {files}")).clicked() {
-                                        event = Some(ListEvent::Primary(t.clone()));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(format!("Discard {files}…")).clicked() {
-                                        event = Some(ListEvent::Discard(t.clone()));
-                                        ui.close_menu();
-                                    }
-                                }
-                            }
-                            let label = if n == 1 { "Copy path" } else { "Copy paths" };
-                            if ui.button(label).clicked() {
-                                let text: Vec<&str> = t
-                                    .iter()
-                                    .filter_map(|&i| items.get(i))
-                                    .map(|i| i.path)
-                                    .collect();
-                                ui.ctx().copy_text(text.join("\n"));
-                                ui.close_menu();
-                            }
-                        });
+                            });
+                        }
                     }
                 }
-            }
-        });
+            })
+    });
 
     if let Some(dir) = toggle {
         state.toggle(&dir);

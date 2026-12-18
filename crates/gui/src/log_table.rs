@@ -135,94 +135,100 @@ pub fn show(
     }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        area.show_rows(ui, ROW_H, total, |ui, range| {
-            if range.end == total && total > 0 {
-                event = Some(LogEvent::ReachedEnd);
-            }
-            if let Some(row) = o.keep_visible {
-                let y = ui.max_rect().top() + (row as f32 - range.start as f32) * ROW_H;
-                let size = Vec2::new(1.0, ROW_H);
-                let target = Rect::from_min_size(Pos2::new(ui.max_rect().left(), y), size);
-                ui.scroll_to_rect(target, None);
-            }
-            for idx in range {
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-                let e = edges(cols, graph_w, rect.left(), rect.right());
-                let commit = idx.checked_sub(extra).and_then(|i| commits.get(i)).copied();
-                let sel = match commit {
-                    Some(c) => LogSel::Commit(c.oid.clone()),
-                    None => LogSel::Worktree,
-                };
-                let is_sel = o.selected == Some(&sel);
-                if is_sel {
-                    ui.painter().rect_filled(rect, 0.0, p.bg_strong);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 0.0, p.bg_hover);
+        crate::widgets::scroll(ui, |ui, plain| {
+            area.show_rows(ui, ROW_H, total, |ui, range| {
+                plain.apply(ui);
+                if range.end == total && total > 0 {
+                    event = Some(LogEvent::ReachedEnd);
                 }
-                let graph_rect =
-                    Rect::from_min_max(rect.min, Pos2::new(e.desc - 2.0, rect.bottom()));
-                match (commit, o.worktree) {
-                    (Some(c), _) => {
-                        let is_head = o.head_oid == Some(c.oid.as_str());
-                        if o.graph {
-                            let style = if is_head {
-                                NodeStyle::Head
-                            } else if c.parents.len() > 1 {
-                                NodeStyle::Merge
-                            } else {
-                                NodeStyle::Plain
-                            };
-                            paint_graph_row(ui.painter(), graph_rect, &c.graph, style, p);
-                        }
-                        commit_row(ui, p, rect, &e, c, is_head, is_sel, o);
-                        resp.context_menu(|ui| menu(ui, c));
-                        if double_clicked(&resp) {
-                            event = Some(LogEvent::Activate(c.oid.clone()));
-                        }
+                if let Some(row) = o.keep_visible {
+                    let y = ui.max_rect().top() + (row as f32 - range.start as f32) * ROW_H;
+                    let size = Vec2::new(1.0, ROW_H);
+                    let target = Rect::from_min_size(Pos2::new(ui.max_rect().left(), y), size);
+                    ui.scroll_to_rect(target, None);
+                }
+                for idx in range {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), ROW_H),
+                        Sense::click(),
+                    );
+                    let e = edges(cols, graph_w, rect.left(), rect.right());
+                    let commit = idx.checked_sub(extra).and_then(|i| commits.get(i)).copied();
+                    let sel = match commit {
+                        Some(c) => LogSel::Commit(c.oid.clone()),
+                        None => LogSel::Worktree,
+                    };
+                    let is_sel = o.selected == Some(&sel);
+                    if is_sel {
+                        ui.painter().rect_filled(rect, 0.0, p.bg_strong);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, 0.0, p.bg_hover);
                     }
-                    (None, Some(row)) => {
-                        if o.graph {
-                            let style = NodeStyle::Worktree;
-                            paint_graph_row(ui.painter(), graph_rect, row, style, p);
+                    let graph_rect =
+                        Rect::from_min_max(rect.min, Pos2::new(e.desc - 2.0, rect.bottom()));
+                    match (commit, o.worktree) {
+                        (Some(c), _) => {
+                            let is_head = o.head_oid == Some(c.oid.as_str());
+                            if o.graph {
+                                let style = if is_head {
+                                    NodeStyle::Head
+                                } else if c.parents.len() > 1 {
+                                    NodeStyle::Merge
+                                } else {
+                                    NodeStyle::Plain
+                                };
+                                paint_graph_row(ui.painter(), graph_rect, &c.graph, style, p);
+                            }
+                            commit_row(ui, p, rect, &e, c, is_head, is_sel, o);
+                            resp.context_menu(|ui| menu(ui, c));
+                            if double_clicked(&resp) {
+                                event = Some(LogEvent::Activate(c.oid.clone()));
+                            }
                         }
-                        let y = rect.center().y;
-                        let color = if is_sel { p.strong_fg } else { p.text_primary };
-                        let font = fonts::bold(FONT);
-                        let w = e.date - e.desc - 10.0;
-                        let painter = ui.painter_at(rect);
-                        let text = "Uncommitted changes";
-                        text_at(
-                            ui,
-                            &painter,
-                            Pos2::new(e.desc + 6.0, y),
-                            text,
-                            font,
-                            color,
-                            w,
-                        );
-                        let now = Local::now().format("%-d %b %Y %H:%M").to_string();
-                        for (x, text) in [(e.date, now.as_str()), (e.author, "*"), (e.commit, "*")]
-                        {
-                            let font = FontId::proportional(FONT);
+                        (None, Some(row)) => {
+                            if o.graph {
+                                let style = NodeStyle::Worktree;
+                                paint_graph_row(ui.painter(), graph_rect, row, style, p);
+                            }
+                            let y = rect.center().y;
+                            let color = if is_sel { p.strong_fg } else { p.text_primary };
+                            let font = fonts::bold(FONT);
+                            let w = e.date - e.desc - 10.0;
+                            let painter = ui.painter_at(rect);
+                            let text = "Uncommitted changes";
                             text_at(
                                 ui,
                                 &painter,
-                                Pos2::new(x + 6.0, y),
+                                Pos2::new(e.desc + 6.0, y),
                                 text,
                                 font,
                                 color,
-                                400.0,
+                                w,
                             );
+                            let now = Local::now().format("%-d %b %Y %H:%M").to_string();
+                            for (x, text) in
+                                [(e.date, now.as_str()), (e.author, "*"), (e.commit, "*")]
+                            {
+                                let font = FontId::proportional(FONT);
+                                text_at(
+                                    ui,
+                                    &painter,
+                                    Pos2::new(x + 6.0, y),
+                                    text,
+                                    font,
+                                    color,
+                                    400.0,
+                                );
+                            }
                         }
+                        (None, None) => {}
                     }
-                    (None, None) => {}
+                    // Right-click selects the row its menu acts on.
+                    if (resp.clicked() || resp.secondary_clicked()) && !is_sel {
+                        event = Some(LogEvent::Select(sel));
+                    }
                 }
-                // Right-click selects the row its menu acts on.
-                if (resp.clicked() || resp.secondary_clicked()) && !is_sel {
-                    event = Some(LogEvent::Select(sel));
-                }
-            }
+            })
         });
     });
     event
