@@ -20,7 +20,7 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
       VERSION: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag matches Cargo.toml
         run: grep -qx "version = \"${VERSION#v}\"" Cargo.toml
       - name: Rust
