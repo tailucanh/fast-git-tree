@@ -1030,6 +1030,30 @@ impl GitEngine {
         run.output(cancel).map(|(out, err)| joined(&out, &err))
     }
 
+    /// Runs another program in the repository (a custom action), like
+    /// `run_git_cli_streamed`: its output goes to `sink`, `cancel` stops it and what it
+    /// started.
+    pub fn run_program_streamed(
+        path: &Path,
+        program: &str,
+        args: &[&str],
+        cancel: &CancelToken,
+        sink: Option<OutputSink>,
+    ) -> Result<String> {
+        let run = GitRun {
+            sink,
+            program: Some(program),
+            ..GitRun::new(path, args)
+        };
+        match run.output(cancel) {
+            Ok((out, err)) => Ok(joined(&out, &err)),
+            Err(GitCoreError::GitCliFailed { code, stderr }) => Err(GitCoreError::InvalidArgument(
+                format!("{stderr}\n({program} exit code {code})"),
+            )),
+            Err(e) => Err(e),
+        }
+    }
+
     /// What git wrote to stdout, as it is.
     pub(crate) fn git_stdout(path: &Path, args: &[&str], cancel: &CancelToken) -> Result<String> {
         GitRun::new(path, args).output(cancel).map(|(out, _)| out)
@@ -1061,6 +1085,8 @@ pub(crate) struct GitRun<'a> {
     pub sink: Option<OutputSink>,
     /// Never open a window to ask for credentials.
     pub unattended: bool,
+    /// Run this instead of git.
+    pub program: Option<&'a str>,
 }
 
 impl<'a> GitRun<'a> {
@@ -1072,6 +1098,7 @@ impl<'a> GitRun<'a> {
             index: None,
             sink: None,
             unattended: false,
+            program: None,
         }
     }
 
@@ -1080,7 +1107,10 @@ impl<'a> GitRun<'a> {
         if cancel.is_cancelled() {
             return Err(GitCoreError::Cancelled);
         }
-        let mut cmd = Command::new(find_git_executable());
+        let mut cmd = match self.program {
+            Some(program) => Command::new(program),
+            None => Command::new(find_git_executable()),
+        };
         cmd.current_dir(self.path)
             .args(self.args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -1429,7 +1459,42 @@ fn invert_hunk_header(line: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::models::DiffLineKind;
+    use std::sync::{Mutex, PoisonError};
     use tempfile::TempDir;
+
+    #[test]
+    fn other_programs_run_in_the_repository() {
+        let dir = init_test_repo();
+        let git = find_git_executable().display().to_string();
+        let cancel = CancelToken::never();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        let sink: OutputSink = Arc::new(move |l: &str| {
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(l.to_string())
+        });
+        let out = GitEngine::run_program_streamed(
+            dir.path(),
+            &git,
+            &["log", "--format=%s"],
+            &cancel,
+            Some(sink),
+        )
+        .expect("runs");
+        assert_eq!(out, "initial commit");
+        assert!(
+            !lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        let err = GitEngine::run_program_streamed(dir.path(), &git, &["nope"], &cancel, None)
+            .expect_err("fails");
+        assert!(err.to_string().contains("exit code 1"), "{err}");
+        let missing = "fast-git-tree-no-such-program";
+        assert!(GitEngine::run_program_streamed(dir.path(), missing, &[], &cancel, None).is_err());
+    }
 
     fn init_test_repo() -> TempDir {
         let dir = TempDir::new().expect("tempdir");

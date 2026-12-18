@@ -4,6 +4,7 @@ mod app;
 mod blame;
 mod chrome;
 mod commands;
+mod custom;
 mod dialogs;
 mod diff_view;
 mod file_tree;

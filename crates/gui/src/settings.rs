@@ -1,5 +1,6 @@
 //! Interface settings kept between runs (`settings.txt`, one `key=value` per line).
 
+use crate::custom::CustomAction;
 use crate::file_tree::ListMode;
 use crate::layout::Sizes;
 use crate::log_table::LogColumns;
@@ -62,6 +63,8 @@ pub struct Settings {
     pub full_output: bool,
     /// External program that compares and merges files (`ops::TOOLS`); empty: git's setting.
     pub tool: &'static str,
+    /// Programs listed in the Custom Actions menus, in order.
+    pub actions: Vec<CustomAction>,
 }
 
 impl Default for Settings {
@@ -83,6 +86,7 @@ impl Default for Settings {
             auto_fetch: 10,
             full_output: false,
             tool: "",
+            actions: Vec::new(),
         }
     }
 }
@@ -105,6 +109,7 @@ impl Settings {
                 "tag_labels" => s.tag_labels = on,
                 "maximized" => s.maximized = on,
                 "full_output" => s.full_output = on,
+                "action" => s.actions.extend(CustomAction::from_line(value)),
                 "tool" => {
                     let known = git_core::ops::TOOLS.iter().find(|(name, _)| *name == value);
                     s.tool = known.map_or("", |(name, _)| name);
@@ -177,6 +182,11 @@ impl Settings {
         if let Some(w) = self.columns.graph {
             lines.push(format!("column.graph={w}"));
         }
+        lines.extend(
+            self.actions
+                .iter()
+                .map(|a| format!("action={}", a.to_line())),
+        );
         let mut splits: Vec<_> = self.splits.iter().collect();
         splits.sort_by(|a, b| a.0.cmp(b.0));
         lines.extend(splits.iter().map(|(k, v)| format!("split.{k}={v}")));
@@ -230,6 +240,20 @@ mod tests {
         };
         s.columns.graph = Some(90.0);
         s.splits.insert("history".into(), 412.5);
+        s.actions = vec![
+            CustomAction {
+                caption: "Show".into(),
+                program: "git".into(),
+                params: "show $SHA".into(),
+                window: false,
+            },
+            CustomAction {
+                caption: "Edit = open".into(),
+                program: "code".into(),
+                params: String::new(),
+                window: true,
+            },
+        ];
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

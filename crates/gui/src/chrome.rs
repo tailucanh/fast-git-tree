@@ -390,6 +390,9 @@ fn menus_ui(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
         if item(ui, repo, "Git-flow…", None) {
             cmds.push(Cmd::GitFlow);
         }
+        if item(ui, true, "Custom Actions…", None) {
+            cmds.push(edit_actions(f));
+        }
         if item(ui, f.tab().is_some(), "Open in Terminal", None) {
             cmds.push(Cmd::Terminal);
         }
@@ -618,6 +621,38 @@ fn actions_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
         let file = paths[0].clone();
         cmds.push(Cmd::Blame(BlameTarget { file, rev: None }));
     }
+    ui.separator();
+    ui.menu_button("Custom Actions", |ui| {
+        ui.set_min_width(200.0);
+        let shas: Vec<String> = tab
+            .and_then(RepoTab::selected_oid)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let files = match tab.map(|t| t.active_view) {
+            Some(WorkspaceView::History) => tab.map(|t| t.history.selected_paths()),
+            Some(WorkspaceView::Search) => tab.map(|t| t.search.pane.selected_paths()),
+            _ => None,
+        };
+        let files = files.unwrap_or(paths);
+        for (index, action) in f.settings.actions.iter().enumerate() {
+            if item(ui, tab.is_some(), &action.caption, None) {
+                let (shas, files) = (shas.clone(), files.clone());
+                cmds.push(Cmd::Custom { index, shas, files });
+            }
+        }
+        if !f.settings.actions.is_empty() {
+            ui.separator();
+        }
+        if item(ui, true, "Edit Custom Actions…", None) {
+            cmds.push(edit_actions(f));
+        }
+    });
+}
+
+fn edit_actions(f: &Frame<'_>) -> Cmd {
+    let d = crate::dialogs::ActionsDialog::new(&f.settings.actions);
+    Cmd::dialog(Dialog::Actions(d))
 }
 
 /// Takes one side of conflicted files (`None`: marks them resolved as they are).

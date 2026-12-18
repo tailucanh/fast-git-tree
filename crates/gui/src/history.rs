@@ -107,6 +107,13 @@ impl CommitPane {
         self.rebuild();
     }
 
+    /// Paths of the selected files of the commit shown.
+    pub fn selected_paths(&self) -> Vec<String> {
+        let files = self.selected_files().into_iter();
+        let files = files.filter_map(|i| self.files.get(i));
+        files.map(|f| f.display_path.clone()).collect()
+    }
+
     /// The one selected file and its commit, for the external diff.
     pub fn selected_file(&self) -> Option<(DiffTarget, String)> {
         let oid = self.loaded_oid().filter(|oid| self.oid() == Some(*oid))?;

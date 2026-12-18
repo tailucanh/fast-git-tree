@@ -299,6 +299,8 @@ pub enum FileCommand {
     ResolveMine,
     ResolveTheirs,
     MarkResolved,
+    /// The custom action at this index.
+    Custom(usize),
 }
 
 /// Draws the list and returns what the user did. `key` identifies the list content (see
@@ -540,6 +542,12 @@ pub fn show_list(
                                 }
                                 command(ui, "Log Selected…", FileCommand::Log);
                                 command(ui, "Blame Selected…", FileCommand::Blame);
+                                if let Some(index) = crate::custom::submenu(ui) {
+                                    event = Some(ListEvent::Menu(
+                                        FileCommand::Custom(index),
+                                        t.clone(),
+                                    ));
+                                }
                                 ui.separator();
                                 match buttons {
                                     RowButtons::None => {}

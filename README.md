@@ -141,8 +141,18 @@ Trong diff của một commit (History, Search):
 - Mọi chỗ khớp tô vàng, chỗ đang xem tô cam; ô bên cạnh ghi `2 / 6`. **Enter** / **F3** sang chỗ kế, **Shift+Enter** / **Shift+F3** về chỗ trước (quay vòng), nút ↑ ↓ làm tương tự. Diff tự cuộn tới chỗ đang xem.
 - **Esc** hoặc nút ✕ để đóng.
 
+## Custom actions
+
+Như SourceTree: chạy script hoặc chương trình của bạn trên repo đang mở.
+
+- **Tools → Custom Actions…** (hoặc **Actions → Custom Actions → Edit Custom Actions…**) để thêm, sửa, xoá và đổi thứ tự. Mỗi action có tên hiện trên menu, chương trình cần chạy (nút **Browse** để chọn) và tham số.
+- Trong tham số: `$REPO` là thư mục repo, `$SHA` là các commit đang chọn, `$FILE` là các file đang chọn (đường dẫn tính từ repo). Một tham số chỉ gồm `$SHA` hoặc `$FILE` thành một tham số cho mỗi commit / file; chữ trong dấu `"` là một tham số dù có dấu cách.
+- Chạy từ **Actions → Custom Actions**, hoặc chuột phải một commit hay một file → **Custom Actions**.
+- Mặc định action chạy trong khung tiến trình như lệnh git (có nút Cancel); xong mà có in ra gì thì hiện kết quả, có nút copy. Chọn **Open in a separate window** để chạy trong cửa sổ riêng (chương trình dòng lệnh có console riêng).
+- Lưu trong `settings.txt`, mỗi action một dòng `action=`.
+
 ## Còn lại / gợi ý bước sau
 
-- Chưa có so với SourceTree: Git LFS, subtree, custom actions, bookmarks sidebar, ảnh Gravatar.
+- Chưa có so với SourceTree: Git LFS, subtree, bookmarks sidebar, ảnh Gravatar.
 - Vùng chọn dòng để stage chỉ nằm trong một hunk. Không làm diff side-by-side, vì SourceTree cũng không có.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms). Chưa cache, vì phần lợi nhỏ mà dễ đọc trạng thái cũ khi repo đổi từ bên ngoài.

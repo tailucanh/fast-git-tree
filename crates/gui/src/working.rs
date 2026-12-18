@@ -250,6 +250,14 @@ pub fn file_command(
         FileCommand::ResolveMine => chrome::resolve(&paths, Some(true), rebasing),
         FileCommand::ResolveTheirs => chrome::resolve(&paths, Some(false), rebasing),
         FileCommand::MarkResolved => chrome::resolve(&paths, None, rebasing),
+        FileCommand::Custom(index) => Cmd::Custom {
+            index,
+            shas: match shown {
+                DiffTarget::Commit(oid) => vec![oid],
+                DiffTarget::Unstaged | DiffTarget::Staged => Vec::new(),
+            },
+            files: paths,
+        },
     })
 }
 

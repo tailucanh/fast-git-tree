@@ -104,6 +104,11 @@ pub enum MutationAction {
     GitCli(Vec<String>),
     /// Several `git` commands, in order, up to the first that fails.
     GitCliSeq(Vec<Vec<String>>),
+    /// Another program, run in the repository (a custom action).
+    Program {
+        program: String,
+        args: Vec<String>,
+    },
     /// See `GitEngine::interactive_rebase`.
     InteractiveRebase {
         base: String,
@@ -122,6 +127,7 @@ impl MutationAction {
             self,
             Self::GitCli(_)
                 | Self::GitCliSeq(_)
+                | Self::Program { .. }
                 | Self::SavePatch { .. }
                 | Self::Commit { .. }
                 | Self::InteractiveRebase { .. }
@@ -655,6 +661,12 @@ fn execute_mutation(
         }
         MutationAction::GitCli(args) => run_args(repo_path, &args, cancel, sink)?,
         MutationAction::GitCliSeq(commands) => run_all(repo_path, &commands, cancel, sink)?,
+        MutationAction::Program { program, args } => {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            sink(&format!("{program} {}", args.join(" ")));
+            let sink = Some(Arc::clone(sink));
+            GitEngine::run_program_streamed(repo_path, &program, &args, cancel, sink)?
+        }
         MutationAction::InteractiveRebase { base, head, steps } => {
             let sink = Some(Arc::clone(sink));
             GitEngine::interactive_rebase(repo_path, &base, &head, &steps, cancel, sink)?

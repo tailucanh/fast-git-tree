@@ -4,6 +4,7 @@
 //! pressed. `show` returns what to do next.
 
 use crate::commands::Cmd;
+use crate::custom::CustomAction;
 use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::log_table::{self, LogColumns, LogEvent, LogOptions, LogSel};
@@ -36,6 +37,24 @@ pub enum Dialog {
     Clone(CloneDialog),
     Rebase(RebaseDialog),
     Patch(PatchDialog),
+    Actions(ActionsDialog),
+}
+
+/// The list of custom actions, being edited.
+#[derive(Debug, Clone)]
+pub struct ActionsDialog {
+    list: Vec<CustomAction>,
+    sel: usize,
+}
+
+impl ActionsDialog {
+    pub fn new(actions: &[CustomAction]) -> Self {
+        let mut list = actions.to_vec();
+        if list.is_empty() {
+            list.push(CustomAction::default());
+        }
+        Self { list, sel: 0 }
+    }
 }
 
 /// Apply Patch.
@@ -599,6 +618,7 @@ pub fn commit_menu(ui: &mut Ui, c: &CommitEntry, snap: &RepoSnapshot, cmds: &mut
     entry(ui, "Copy Message to Clipboard", &|| {
         Some(Cmd::Copy(c.message.clone()))
     });
+    crate::custom::commit_submenu(ui, &c.oid, cmds);
 }
 
 // ---------------------------------------------------------------- drawing
@@ -810,11 +830,16 @@ pub fn show(
             clone_ui(ui, d, fresh)
         });
     }
+    if let Dialog::Actions(d) = dialog {
+        return sheet(ctx, p, top, 640.0, "Custom Actions", cancel, |ui| {
+            actions_ui(ui, p, d, fresh)
+        });
+    }
     let Some(snap) = snap else {
         return cancel;
     };
     match dialog {
-        Dialog::Clone(_) => None,
+        Dialog::Clone(_) | Dialog::Actions(_) => None,
         Dialog::Branch(d) => sheet(ctx, p, top, 600.0, "Branch", cancel, |ui| {
             branch_ui(ui, p, d, snap, fresh)
         }),
@@ -1581,6 +1606,81 @@ fn patch_ui(ui: &mut Ui, d: &mut PatchDialog, fresh: bool) -> Option<Outcome> {
         Cmd::git("Applying patch", args)
     });
     finish(ui, "Apply", cmd)
+}
+
+fn actions_ui(ui: &mut Ui, p: &AppPalette, d: &mut ActionsDialog, fresh: bool) -> Option<Outcome> {
+    egui::Frame::group(ui.style())
+        .fill(p.bg_card)
+        .show(ui, |ui| {
+            crate::widgets::scroll(ui, |ui, plain| {
+                ScrollArea::vertical()
+                    .id_salt("custom_actions_list")
+                    .max_height(110.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        plain.apply(ui);
+                        ui.set_width(ui.available_width());
+                        for (i, a) in d.list.iter().enumerate() {
+                            let caption = if a.caption.trim().is_empty() {
+                                "(new action)"
+                            } else {
+                                a.caption.as_str()
+                            };
+                            if ui.selectable_label(d.sel == i, caption).clicked() {
+                                d.sel = i;
+                            }
+                        }
+                    })
+            });
+        });
+    ui.horizontal(|ui| {
+        if ui.button("Add").clicked() {
+            d.list.push(CustomAction::default());
+            d.sel = d.list.len() - 1;
+        }
+        let some = !d.list.is_empty();
+        if ui.add_enabled(some, egui::Button::new("Remove")).clicked() {
+            d.list.remove(d.sel);
+            d.sel = d.sel.min(d.list.len().saturating_sub(1));
+        }
+        let up = d.sel > 0 && some;
+        if ui.add_enabled(up, egui::Button::new("Move Up")).clicked() {
+            d.list.swap(d.sel, d.sel - 1);
+            d.sel -= 1;
+        }
+        let down = d.sel + 1 < d.list.len();
+        if ui
+            .add_enabled(down, egui::Button::new("Move Down"))
+            .clicked()
+        {
+            d.list.swap(d.sel, d.sel + 1);
+            d.sel += 1;
+        }
+    });
+    ui.add_space(6.0);
+    let w = 110.0;
+    if let Some(a) = d.list.get_mut(d.sel) {
+        field(ui, "Menu Caption:", w, |ui| text(ui, &mut a.caption, fresh));
+        field(ui, "Script to run:", w, |ui| {
+            if ui.button("Browse").clicked()
+                && let Some(file) = rfd::FileDialog::new().pick_file()
+            {
+                a.program = file.display().to_string();
+            }
+            text(ui, &mut a.program, false);
+        });
+        field(ui, "Parameters:", w, |ui| text(ui, &mut a.params, false));
+        field(ui, "", w, |ui| {
+            ui.checkbox(&mut a.window, "Open in a separate window")
+        });
+        field(ui, "", w, |ui| {
+            let hint = "$REPO: repository folder   $SHA: selected commits   $FILE: selected \
+                        files\nWithout a separate window the output is shown here, like git's.";
+            ui.label(RichText::new(hint).color(p.text_muted).size(11.0))
+        });
+    }
+    let list: Vec<CustomAction> = d.list.iter().filter(|a| a.is_complete()).cloned().collect();
+    finish(ui, "OK", Some(Cmd::SetActions(list)))
 }
 
 fn clone_ui(ui: &mut Ui, d: &mut CloneDialog, fresh: bool) -> Option<Outcome> {

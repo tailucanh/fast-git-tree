@@ -81,6 +81,14 @@ pub enum Cmd {
     /// Minutes between checks of the remotes; 0 turns them off.
     AutoFetch(u32),
     Copy(String),
+    /// Run the custom action at `index` with these commits and files (`custom.rs`).
+    Custom {
+        index: usize,
+        shas: Vec<String>,
+        files: Vec<String>,
+    },
+    /// Replace the list of custom actions.
+    SetActions(Vec<crate::custom::CustomAction>),
 }
 
 #[derive(Debug, Clone)]

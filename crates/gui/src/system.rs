@@ -43,6 +43,19 @@ fn native(path: &Path) -> std::path::PathBuf {
     }
 }
 
+/// Starts a custom action's program in `dir`; a console program gets a console of its own.
+pub fn run_in_window(program: &str, args: &[String], dir: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    spawn(&mut cmd)
+}
+
 /// Git Bash when Git for Windows has it, else the system's console.
 pub fn open_terminal(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]

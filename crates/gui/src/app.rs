@@ -4,7 +4,7 @@
 use crate::blame::{self, BlameView};
 use crate::chrome::{self, TabStrip};
 use crate::commands::{Cmd, DiffTarget};
-use crate::dialogs::{self, Dialog, FlowDialog, Outcome, sheet};
+use crate::dialogs::{self, ConfirmDialog, Dialog, FlowDialog, Outcome, sheet};
 use crate::history::{self, CommitPane, HistoryBar, SearchState};
 use crate::home::{self, HomeAction, HomePage};
 use crate::layout;
@@ -270,6 +270,8 @@ pub struct FastGitTreeApp {
     active_tab: usize,
     strip: TabStrip,
     dialog: Option<Dialog>,
+    /// Labels of custom actions running in the progress sheet: what they print is shown.
+    custom_runs: Vec<String>,
     /// The dialog opens on this frame: its first field takes the focus.
     dialog_fresh: bool,
     /// Error not tied to a repository.
@@ -340,6 +342,7 @@ impl FastGitTreeApp {
             fetching: false,
             cmds: Vec::new(),
             show_activity_log: false,
+            custom_runs: Vec::new(),
             activity_log: VecDeque::with_capacity(200),
             recent_repos: load_recent_repos(),
             home: HomePage::default(),
@@ -725,8 +728,13 @@ impl FastGitTreeApp {
                     if label == "Commit" && committed {
                         tab.composer.reset();
                     }
+                    let custom = self.custom_runs.iter().position(|l| *l == label);
+                    let custom = custom.map(|i| self.custom_runs.remove(i)).is_some();
                     match output {
                         Err(err) if !cancelled => tab.failed = Some((label, err)),
+                        Ok(out) if custom && !out.trim().is_empty() => {
+                            self.cmds.push(custom_output(label, out));
+                        }
                         _ => {}
                     }
                     // Reload through the read thread: it supersedes any older snapshot
@@ -792,6 +800,7 @@ impl FastGitTreeApp {
                 self.next_fetch = Instant::now();
             }
             Cmd::UseTool(tool) => self.settings.tool = tool,
+            Cmd::SetActions(actions) => self.settings.actions = actions,
             Cmd::CancelGit => self.worker.cancel_mutations(),
             Cmd::Refresh => {
                 if self.showing_home() {
@@ -898,6 +907,20 @@ impl FastGitTreeApp {
         };
         match cmd {
             Cmd::Terminal => return outside("Terminal", system::open_terminal(&repo)),
+            Cmd::Custom { index, shas, files } => {
+                let Some(action) = self.settings.actions.get(index) else {
+                    return;
+                };
+                let (program, args) = action.expand(&repo, &shas, &files);
+                if action.window {
+                    let result = system::run_in_window(&program, &args, &repo);
+                    return outside(&action.caption, result);
+                }
+                let action_run = MutationAction::Program { program, args };
+                self.custom_runs.push(action.caption.clone());
+                self.cmds.push(Cmd::Git(action.caption.clone(), action_run));
+                return;
+            }
             Cmd::OpenPath(path) => {
                 let path = relative(&path);
                 let result = if path.exists() {
@@ -1153,6 +1176,7 @@ impl FastGitTreeApp {
 
     fn frame_ui(&mut self, ctx: &egui::Context) {
         widgets::note_clicks(ctx);
+        crate::custom::publish(ctx, &self.settings.actions);
         self.poll_worker_and_watchers();
         self.check_remotes(ctx);
         let p = self.palette.clone();
@@ -1563,6 +1587,22 @@ fn progress_output(ui: &mut egui::Ui, p: &AppPalette, output: &Output, full: boo
             })
         });
     });
+}
+
+/// What a custom action printed, in a sheet that can copy it.
+fn custom_output(label: String, out: String) -> Cmd {
+    const SHOWN: usize = 20_000;
+    let text = match out.char_indices().nth(SHOWN) {
+        Some((cut, _)) => format!("{}\n…", &out[..cut]),
+        None => out.clone(),
+    };
+    Cmd::dialog(Dialog::Confirm(ConfirmDialog {
+        title: label,
+        text,
+        warning: String::new(),
+        ok: "Copy Output".into(),
+        then: Box::new(Cmd::Copy(out)),
+    }))
 }
 
 fn open_pull_request(snap: &RepoSnapshot, branch: &str) -> Result<(), String> {
