@@ -484,8 +484,8 @@ fn paint_row(
                     Pos2::new(right, y),
                     egui::Align2::RIGHT_CENTER,
                     format!("{n}{arrow}"),
-                    FontId::proportional(11.0),
-                    p.text_muted,
+                    fonts::bold(11.0),
+                    p.strong_fg,
                 );
                 right = r.left() - 5.0;
             }

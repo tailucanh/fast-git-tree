@@ -10,6 +10,7 @@
 
 - Thanh cuộn không nhìn thấy (vẫn kéo và cuộn chuột được): egui vẽ nó bằng màu nền của widget, trùng màu nền danh sách. Giờ mọi thanh cuộn (log, diff, danh sách file, sidebar, blame, rebase, hộp thoại, danh sách xổ xuống) có rãnh xám và tay kéo đậm dần khi rê chuột và khi kéo, như thanh cuộn của Windows.
 - Xem commit: cuộn danh sách file làm diff cuộn theo (và ngược lại), vì hai vùng dùng chung một id cuộn. Giờ mỗi vùng cuộn riêng.
+- Sidebar: số commit cần push/pull cạnh tên nhánh (ví dụ `1↑`, `2↓`) in đậm, màu chữ chính thay vì màu nhạt.
 
 ## 0.2.0 - 2026-12-17
 
