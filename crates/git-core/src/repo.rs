@@ -88,6 +88,12 @@ impl GitEngine {
     }
 
     /// Values of `keys` in the repository's effective configuration; unset keys are left out.
+    /// The subtrees linked in the repository's configuration.
+    pub fn subtrees(path: &Path) -> Vec<crate::ops::Subtree> {
+        let config = Self::run_git_cli(path, &["config", "--local", "--get-regexp", r"^subtree\."]);
+        crate::ops::parse_subtrees(&config.unwrap_or_default())
+    }
+
     /// True when the repository's pre-push hook runs Git LFS, i.e. `git lfs install` was run
     /// for it (or it was cloned with LFS set up).
     pub fn lfs_ready(path: &Path) -> bool {

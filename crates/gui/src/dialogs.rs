@@ -39,6 +39,30 @@ pub enum Dialog {
     Patch(PatchDialog),
     Actions(ActionsDialog),
     Lfs(LfsDialog),
+    Subtree(SubtreeDialog),
+}
+
+/// Subtrees: those linked, and a new one to add or link.
+#[derive(Debug, Clone)]
+pub struct SubtreeDialog {
+    linked: Vec<ops::Subtree>,
+    new: ops::Subtree,
+    /// The folder is there already: only remember where it comes from.
+    link_only: bool,
+}
+
+impl SubtreeDialog {
+    pub fn new(linked: Vec<ops::Subtree>) -> Self {
+        Self {
+            linked,
+            new: ops::Subtree {
+                branch: "main".into(),
+                squash: true,
+                ..Default::default()
+            },
+            link_only: false,
+        }
+    }
 }
 
 /// Git LFS: the patterns stored in LFS, those to add, and whether to set LFS up.
@@ -992,6 +1016,9 @@ pub fn show(
             cancel,
             |ui| lfs_ui(ui, p, d, fresh),
         ),
+        Dialog::Subtree(d) => sheet(ctx, p, top, 680.0, "Subtrees", cancel, |ui| {
+            subtree_ui(ui, p, d, fresh)
+        }),
         Dialog::Flow(d) => sheet(ctx, p, top, 520.0, "Git-flow", cancel, |ui| {
             flow_ui(ui, d, snap, fresh)
         }),
@@ -1721,6 +1748,85 @@ fn actions_ui(ui: &mut Ui, p: &AppPalette, d: &mut ActionsDialog, fresh: bool) -
     }
     let list: Vec<CustomAction> = d.list.iter().filter(|a| a.is_complete()).cloned().collect();
     finish(ui, "OK", Some(Cmd::SetActions(list)))
+}
+
+fn subtree_ui(ui: &mut Ui, p: &AppPalette, d: &mut SubtreeDialog, fresh: bool) -> Option<Outcome> {
+    let mut picked = None;
+    if !d.linked.is_empty() {
+        ui.label("Linked subtrees:");
+        egui::Frame::group(ui.style())
+            .fill(p.bg_card)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for s in &d.linked {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&s.prefix).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let unlink = format!("Unlinking {}", s.prefix);
+                            if ui.button("Unlink").clicked() {
+                                picked = Some(Cmd::git(&unlink, s.unlink()));
+                            }
+                            if ui.button("Push…").clicked() {
+                                picked = Some(confirm_subtree_push(s));
+                            }
+                            if ui.button("Pull").clicked() {
+                                let label = format!("Pulling subtree {}", s.prefix);
+                                picked = Some(Cmd::git(&label, s.pull()));
+                            }
+                        });
+                    });
+                    let from = format!("from {}  ({})", s.url, s.branch);
+                    let from = RichText::new(from).color(p.text_muted).size(11.0);
+                    ui.add(egui::Label::new(from).truncate());
+                }
+            });
+        ui.add_space(8.0);
+    }
+    ui.label(RichText::new("Add / Link Subtree").strong());
+    let w = 130.0;
+    let n = &mut d.new;
+    field(ui, "Source Path / URL:", w, |ui| {
+        text(ui, &mut n.url, fresh)
+    });
+    field(ui, "Branch / Commit:", w, |ui| {
+        text(ui, &mut n.branch, false)
+    });
+    field(ui, "Local Relative Path:", w, |ui| {
+        text(ui, &mut n.prefix, false)
+    });
+    field(ui, "", w, |ui| ui.checkbox(&mut n.squash, "Squash commits"));
+    field(ui, "", w, |ui| {
+        let label = "Link only: the folder is there already, remember where it comes from";
+        ui.checkbox(&mut d.link_only, label)
+    });
+    let taken = d
+        .linked
+        .iter()
+        .any(|s| s.prefix == n.prefix.trim_end_matches('/'));
+    let cmd = (n.is_valid() && !taken).then(|| {
+        if d.link_only {
+            Cmd::git_all("Linking subtree", n.link())
+        } else {
+            Cmd::git_all("Adding subtree", n.add())
+        }
+    });
+    let ok = if d.link_only { "Link" } else { "Add Subtree" };
+    let out = finish(ui, ok, cmd);
+    picked.map(Outcome::Do).or(out)
+}
+
+/// Pushing a subtree writes to its source: asked first.
+fn confirm_subtree_push(s: &ops::Subtree) -> Cmd {
+    Cmd::dialog(Dialog::Confirm(ConfirmDialog {
+        title: "Push subtree".into(),
+        text: format!(
+            "Push the commits that changed {} to branch {} of {}?",
+            s.prefix, s.branch, s.url
+        ),
+        warning: String::new(),
+        ok: "Push".into(),
+        then: Box::new(Cmd::git(&format!("Pushing subtree {}", s.prefix), s.push())),
+    }))
 }
 
 fn lfs_ui(ui: &mut Ui, p: &AppPalette, d: &mut LfsDialog, fresh: bool) -> Option<Outcome> {

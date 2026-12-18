@@ -159,8 +159,16 @@ Cần cài [Git LFS](https://git-lfs.com) (Git for Windows đã kèm sẵn).
 - Thay đổi nằm trong `.gitattributes`: commit file này để người khác cũng nhận được.
 - **Fetch / Pull / Prune LFS Content** chạy `git lfs fetch`, `git lfs pull`, `git lfs prune` trong khung tiến trình.
 
+## Subtree
+
+**Repository → Subtrees…** (cần `git subtree`, Git for Windows có sẵn):
+
+- **Add / Link Subtree**: nhập nguồn (URL hoặc đường dẫn repo), branch / commit và thư mục trong repo; **Squash commits** gộp lịch sử của nguồn thành một commit. **Add Subtree** chạy `git subtree add`; chọn **Link only** nếu thư mục đã có sẵn và chỉ cần nhớ nó lấy từ đâu.
+- Danh sách subtree đã liên kết, mỗi cái có **Pull** (`git subtree pull`), **Push…** (`git subtree push`, hỏi lại trước khi đẩy lên nguồn) và **Unlink** (chỉ quên liên kết, file vẫn giữ).
+- Liên kết lưu trong cấu hình git của repo (`subtree.<thư mục>.url`, `.branch`, `.squash`), không lưu trong app.
+
 ## Còn lại / gợi ý bước sau
 
-- Chưa có so với SourceTree: subtree, bookmarks sidebar, ảnh Gravatar.
+- Chưa có so với SourceTree: bookmarks sidebar, ảnh Gravatar.
 - Vùng chọn dòng để stage chỉ nằm trong một hunk. Không làm diff side-by-side, vì SourceTree cũng không có.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms). Chưa cache, vì phần lợi nhỏ mà dễ đọc trạng thái cũ khi repo đổi từ bên ngoài.

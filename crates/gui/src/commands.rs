@@ -33,6 +33,8 @@ pub enum Cmd {
     GitFlow,
     /// The Git LFS Track / Untrack sheet (reads `.gitattributes` first).
     GitLfs,
+    /// The subtrees sheet (reads the linked subtrees first).
+    Subtrees,
     /// Discard the selected files, or everything when none is selected.
     Discard,
     /// Run an action on the active repository; the label is shown in the progress sheet.

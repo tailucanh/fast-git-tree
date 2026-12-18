@@ -494,9 +494,170 @@ pub fn lfs_patterns(gitattributes: &str) -> Vec<String> {
         .collect()
 }
 
+/// A subtree linked to its repository, as kept in the local configuration
+/// (`subtree.<prefix>.url`, `.branch`, `.squash`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Subtree {
+    /// Folder of the subtree, relative to the repository.
+    pub prefix: String,
+    pub url: String,
+    pub branch: String,
+    pub squash: bool,
+}
+
+impl Subtree {
+    /// A relative folder, a source and a branch that git cannot take for options.
+    pub fn is_valid(&self) -> bool {
+        let prefix = self.prefix.trim_end_matches('/');
+        let parts_ok = prefix
+            .split(['/', '\\'])
+            .all(|p| !p.is_empty() && p != ".." && p != ".");
+        let not_option = |s: &str| !s.is_empty() && !s.starts_with('-');
+        parts_ok
+            && !prefix.contains(':')
+            && not_option(prefix)
+            && not_option(self.url.trim())
+            && not_option(self.branch.trim())
+            && !self.branch.trim().contains(char::is_whitespace)
+    }
+
+    fn prefix_arg(&self) -> String {
+        format!("--prefix={}", self.prefix.trim_end_matches('/'))
+    }
+
+    fn key(&self, name: &str) -> String {
+        format!("subtree.{}.{name}", self.prefix.trim_end_matches('/'))
+    }
+
+    /// Remembers the subtree's source, for Pull and Push.
+    pub fn link(&self) -> Vec<Vec<String>> {
+        let squash = if self.squash { "true" } else { "false" };
+        [
+            ("url", self.url.trim()),
+            ("branch", self.branch.trim()),
+            ("squash", squash),
+        ]
+        .into_iter()
+        .map(|(name, value)| args(&["config", "--local", &self.key(name), value]))
+        .collect()
+    }
+
+    /// Adds the branch's files under the prefix (one commit), then links it.
+    pub fn add(&self) -> Vec<Vec<String>> {
+        let mut add = args(&["subtree", "add", &self.prefix_arg()]);
+        if self.squash {
+            add.push("--squash".into());
+        }
+        add.extend(args(&[self.url.trim(), self.branch.trim()]));
+        let mut out = vec![add];
+        out.extend(self.link());
+        out
+    }
+
+    /// Merges the branch's new commits into the prefix.
+    pub fn pull(&self) -> Vec<String> {
+        let mut out = args(&["subtree", "pull", &self.prefix_arg()]);
+        if self.squash {
+            out.push("--squash".into());
+        }
+        out.extend(args(&[self.url.trim(), self.branch.trim()]));
+        out
+    }
+
+    /// Sends the commits that changed the prefix to the branch.
+    pub fn push(&self) -> Vec<String> {
+        let prefix = self.prefix_arg();
+        args(&[
+            "subtree",
+            "push",
+            &prefix,
+            self.url.trim(),
+            self.branch.trim(),
+        ])
+    }
+
+    /// Forgets the link; the files stay.
+    pub fn unlink(&self) -> Vec<String> {
+        let section = format!("subtree.{}", self.prefix.trim_end_matches('/'));
+        args(&["config", "--local", "--remove-section", &section])
+    }
+}
+
+/// Subtrees in the output of `git config --get-regexp ^subtree\.`.
+pub fn parse_subtrees(config: &str) -> Vec<Subtree> {
+    let mut out: Vec<Subtree> = Vec::new();
+    for line in config.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((prefix, name)) = key
+            .strip_prefix("subtree.")
+            .and_then(|k| k.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let i = match out.iter().position(|s| s.prefix == prefix) {
+            Some(i) => i,
+            None => {
+                out.push(Subtree {
+                    prefix: prefix.to_string(),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let s = &mut out[i];
+        match name {
+            "url" => s.url = value.to_string(),
+            "branch" => s.branch = value.to_string(),
+            "squash" => s.squash = value == "true",
+            _ => {}
+        }
+    }
+    out.retain(|s| !s.url.is_empty() && !s.branch.is_empty());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtree_commands_and_links() {
+        let s = Subtree {
+            prefix: "vendor/ui kit/".into(),
+            url: "https://example.com/ui.git".into(),
+            branch: "main".into(),
+            squash: true,
+        };
+        assert!(s.is_valid());
+        assert_eq!(
+            s.add()[0],
+            [
+                "subtree",
+                "add",
+                "--prefix=vendor/ui kit",
+                "--squash",
+                "https://example.com/ui.git",
+                "main"
+            ]
+        );
+        assert_eq!(s.link()[0][2], "subtree.vendor/ui kit.url");
+        assert_eq!(s.unlink()[3], "subtree.vendor/ui kit");
+        for bad in ["", "../x", "/", "a//b", "-x", "C:/x", "./a"] {
+            let s = Subtree {
+                prefix: bad.into(),
+                ..s.clone()
+            };
+            assert!(!s.is_valid(), "{bad:?}");
+        }
+        let text = "subtree.lib.v2.url ../lib\nsubtree.lib.v2.branch main\n\
+                    subtree.lib.v2.squash true\nsubtree.half.url x\n";
+        let found = parse_subtrees(text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].prefix, "lib.v2");
+        assert!(found[0].squash);
+    }
 
     #[test]
     fn lfs_patterns_come_from_gitattributes() {

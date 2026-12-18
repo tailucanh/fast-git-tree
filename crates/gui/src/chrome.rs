@@ -496,6 +496,9 @@ fn repository_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     if item(ui, repo, "Git-flow…", None) {
         cmds.push(Cmd::GitFlow);
     }
+    if item(ui, repo, "Subtrees…", None) {
+        cmds.push(Cmd::Subtrees);
+    }
     ui.add_enabled_ui(repo, |ui| {
         ui.menu_button("Git LFS", |ui| {
             ui.set_min_width(200.0);

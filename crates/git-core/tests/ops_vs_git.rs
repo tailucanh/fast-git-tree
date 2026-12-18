@@ -398,6 +398,61 @@ fn git_lfs_tracks_and_untracks() {
 }
 
 #[test]
+fn subtree_add_pull_push_and_link() {
+    let (tmp, work) = fixture();
+    if let Err(e) = GitEngine::run_git_cli(&work, &["subtree", "-h"])
+        && e.to_string().contains("not a git command")
+    {
+        return; // git subtree is not installed here
+    }
+    // The library: a bare repository filled from a clone.
+    let lib = tmp.path().join("lib.git");
+    let lib_work = tmp.path().join("lib-work");
+    std::fs::create_dir_all(&lib).expect("mkdir");
+    std::fs::create_dir_all(&lib_work).expect("mkdir");
+    git(&lib, &["init", "-q", "--bare", "-b", "main"]);
+    git(&lib_work, &["init", "-q", "-b", "main"]);
+    configure(&lib_work);
+    commit_file(&lib_work, "lib.txt", "v1\n", "lib v1");
+    let url = lib.to_string_lossy().to_string();
+    git(&lib_work, &["push", "-q", &url, "main"]);
+
+    let s = ops::Subtree {
+        prefix: "vendor/lib".into(),
+        url: url.clone(),
+        branch: "main".into(),
+        squash: true,
+    };
+    run_all(&work, &s.add());
+    assert_eq!(
+        std::fs::read_to_string(work.join("vendor/lib/lib.txt")).expect("read"),
+        "v1\n"
+    );
+    assert_eq!(GitEngine::subtrees(&work), std::slice::from_ref(&s));
+
+    commit_file(&lib_work, "lib.txt", "v2\n", "lib v2");
+    git(&lib_work, &["push", "-q", &url, "main"]);
+    run(&work, &s.pull()).expect("pull");
+    assert_eq!(
+        std::fs::read_to_string(work.join("vendor/lib/lib.txt")).expect("read"),
+        "v2\n"
+    );
+
+    commit_file(&work, "vendor/lib/more.txt", "app\n", "change the library");
+    let to = ops::Subtree {
+        branch: "from-app".into(),
+        ..s.clone()
+    };
+    run(&work, &to.push()).expect("push");
+    assert_eq!(git(&lib, &["show", "from-app:more.txt"]), "app");
+
+    run(&work, &s.unlink()).expect("unlink");
+    assert!(GitEngine::subtrees(&work).is_empty());
+    run_all(&work, &s.link());
+    assert_eq!(GitEngine::subtrees(&work).len(), 1);
+}
+
+#[test]
 fn discard_and_unstage_take_names_literally() {
     let (_tmp, work) = fixture();
     for name in ["[id].tsx", "i.tsx"] {

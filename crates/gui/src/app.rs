@@ -1008,6 +1008,10 @@ impl FastGitTreeApp {
                 });
                 self.worker.run_mutation(label, repo, action);
             }
+            Cmd::Subtrees => {
+                let d = dialogs::SubtreeDialog::new(GitEngine::subtrees(&repo));
+                self.cmds.push(Cmd::dialog(Dialog::Subtree(d)));
+            }
             Cmd::GitLfs => {
                 let attributes = std::fs::read_to_string(repo.join(".gitattributes"));
                 let patterns = ops::lfs_patterns(&attributes.unwrap_or_default());
