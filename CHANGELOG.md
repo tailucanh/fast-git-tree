@@ -1,15 +1,17 @@
 # Changelog
 
-## Chưa phát hành
+## 0.3.0 - 2026-12-18
+
+Tìm trong diff, custom actions, Git LFS, subtree và ảnh Gravatar (tuỳ chọn); app nhẹ hơn nhiều về RAM và GPU.
 
 ### Mới
 
 - Bôi đen và copy chữ trong diff của commit: kéo chuột qua nhiều dòng, nháy đúp chọn từ, nháy ba lần chọn dòng, Shift+click, Ctrl+A, Ctrl+C và mục **Copy** ở menu chuột phải. Trong File Status, Ctrl+C copy các dòng đang chọn để stage.
-- Custom actions như SourceTree (Tools → Custom Actions…): chạy chương trình của bạn với `$REPO`, `$SHA`, `$FILE`, từ menu Actions hoặc menu chuột phải của commit và file; chạy trong khung tiến trình (hiện kết quả in ra) hoặc trong cửa sổ riêng.
-- Ảnh Gravatar (Tools → Gravatar Pictures), mặc định tắt: e-mail chỉ gửi đi dưới dạng mã băm SHA-256, ảnh giữ 7 ngày trên đĩa.
-- Subtree (Repository → Subtrees…): thêm hoặc liên kết subtree, pull, push, bỏ liên kết; liên kết lưu trong cấu hình git của repo.
-- Git LFS (Repository → Git LFS): track / untrack pattern, cài LFS cho riêng repo (`git lfs install --local`), fetch / pull / prune nội dung LFS.
 - Tìm trong diff (Ctrl+F): không phân biệt hoa thường, tô mọi chỗ khớp, Enter / F3 / Shift+F3 để đi qua từng chỗ, diff tự cuộn tới chỗ đang xem.
+- Custom actions như SourceTree (Tools → Custom Actions…): chạy chương trình của bạn với `$REPO`, `$SHA`, `$FILE`, từ menu Actions hoặc menu chuột phải của commit và file; chạy trong khung tiến trình (hiện kết quả in ra) hoặc trong cửa sổ riêng.
+- Git LFS (Repository → Git LFS): track / untrack pattern, cài LFS cho riêng repo (`git lfs install --local`), fetch / pull / prune nội dung LFS.
+- Subtree (Repository → Subtrees…): thêm hoặc liên kết subtree, pull, push, bỏ liên kết; liên kết lưu trong cấu hình git của repo.
+- Ảnh Gravatar (Tools → Gravatar Pictures), mặc định tắt: e-mail chỉ gửi đi dưới dạng mã băm SHA-256, ảnh giữ 7 ngày trên đĩa.
 
 ### Hiệu năng
 
