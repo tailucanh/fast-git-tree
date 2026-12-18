@@ -6,6 +6,7 @@
 //! wait 500            milliseconds
 //! click 80,165        also: rclick, dbl, move, drag x0,y0,x1,y1
 //! text some words     typed into the focused field
+//! copy                what Ctrl+C sends
 //! key Ctrl+Shift+B    egui key names
 //! shot out.bmp
 //! exit
@@ -114,6 +115,8 @@ impl Script {
                 self.frames.push_back(vec![button(b, false, left)]);
             }
             "text" => self.frames.push_back(vec![Event::Text(arg.to_string())]),
+            // What egui-winit sends for Ctrl+C.
+            "copy" => self.frames.push_back(vec![Event::Copy]),
             "key" => {
                 let mut modifiers = Modifiers::NONE;
                 for part in arg.split('+') {

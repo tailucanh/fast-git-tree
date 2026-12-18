@@ -11,6 +11,10 @@
 //! Line staging (working copy only): click a +/- line to select it, Shift+click or drag for a
 //! range, Ctrl+click to toggle one line, Esc to clear. The hunk's buttons then act on the
 //! selected lines only. A selection stays inside one hunk.
+//!
+//! Text selection (commit diffs): drag over the code to select text across lines, double-click
+//! for a word, triple-click for a line, Shift+click to extend, Ctrl+A for everything; Ctrl+C or
+//! the context menu copies it. In the working copy Ctrl+C copies the selected lines.
 
 use crate::fonts::{self, GalleyKey};
 use crate::icons;
@@ -62,6 +66,34 @@ struct LineSelection {
     anchor: usize,
 }
 
+/// A point in the text: a row and a character offset into its line's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TextPos {
+    row: usize,
+    col: usize,
+}
+
+/// Selected text, from where the drag started to where the pointer is.
+#[derive(Debug, Clone, Copy)]
+struct TextSelection {
+    anchor: TextPos,
+    head: TextPos,
+}
+
+impl TextSelection {
+    fn at(pos: TextPos) -> Self {
+        Self {
+            anchor: pos,
+            head: pos,
+        }
+    }
+
+    /// Start and end in reading order, or `None` when nothing is selected.
+    fn range(&self) -> Option<(TextPos, TextPos)> {
+        (self.anchor != self.head).then(|| (self.anchor.min(self.head), self.anchor.max(self.head)))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum RowRef {
     File(u32),
@@ -90,6 +122,7 @@ pub struct VirtualDiffView {
     /// Row under the pointer when the context menu opened.
     menu_row: Option<usize>,
     selection: Option<LineSelection>,
+    text_selection: Option<TextSelection>,
     /// Benchmark mode: scroll here on the next frame.
     pub forced_offset: Option<f32>,
     id_salt: &'static str,
@@ -144,6 +177,7 @@ impl VirtualDiffView {
             galley_key: None,
             menu_row: None,
             selection: None,
+            text_selection: None,
             forced_offset: None,
             id_salt,
         }
@@ -280,6 +314,150 @@ impl VirtualDiffView {
         let s = self.selection.as_ref()?;
         (s.file == fi && s.hunk == hi && !s.lines.is_empty())
             .then(|| s.lines.iter().map(|&l| l as usize).collect())
+    }
+
+    /// Content of the line at `row`; `None` for file and hunk headers.
+    fn line_text(&self, row: usize) -> Option<&str> {
+        match *self.rows.get(row)? {
+            RowRef::Line(fi, hi, li) => self.line(fi, hi, li).map(|l| l.content.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The text position under `pos`; `code_x` is where the code galleys start.
+    fn text_pos(
+        &mut self,
+        ui: &egui::Ui,
+        palette: &AppPalette,
+        pos: Pos2,
+        top: f32,
+        code_x: f32,
+    ) -> TextPos {
+        let row = self.row_at(pos.y - top);
+        let Some(len) = self.line_text(row).map(|t| t.chars().count()) else {
+            return TextPos { row, col: 0 };
+        };
+        let galley = self.row_galley(ui, row, palette);
+        let at = Vec2::new(pos.x - code_x, galley.size().y * 0.5);
+        let index = galley.cursor_from_pos(at).ccursor.index;
+        TextPos {
+            row,
+            col: index.saturating_sub(MARKER_CHARS).min(len),
+        }
+    }
+
+    /// The end of the last row.
+    fn text_end(&self) -> TextPos {
+        let row = self.rows.len().saturating_sub(1);
+        let col = self.line_text(row).map_or(0, |t| t.chars().count());
+        TextPos { row, col }
+    }
+
+    /// Selected characters of `row`: from, and to (`None` = the line break is selected too).
+    fn text_span(&self, row: usize) -> Option<(usize, Option<usize>)> {
+        let (a, b) = self.text_selection?.range()?;
+        if row < a.row || row > b.row {
+            return None;
+        }
+        self.line_text(row)?;
+        let from = if row == a.row { a.col } else { 0 };
+        let to = (row == b.row).then_some(b.col);
+        (to != Some(from)).then_some((from, to))
+    }
+
+    /// The selected text, one line per row (headers are left out).
+    fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.text_selection?.range()?;
+        let lines: Vec<String> = (a.row..=b.row)
+            .filter_map(|row| {
+                let text = self.line_text(row)?;
+                let from = if row == a.row { a.col } else { 0 };
+                let to = (row == b.row).then_some(b.col);
+                Some(char_slice(text, from, to))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// The lines picked for staging, in order.
+    fn selected_lines_text(&self) -> Option<String> {
+        let s = self.selection.as_ref()?;
+        let hunk = self.file(s.file)?.hunks.get(s.hunk as usize)?;
+        let lines: Vec<&str> = s
+            .lines
+            .iter()
+            .filter_map(|&li| hunk.lines.get(li as usize).map(|l| l.content.as_str()))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// What Ctrl+C and "Copy" copy: the selected text, or else the selected lines.
+    fn copy_text(&self) -> Option<String> {
+        self.selected_text().or_else(|| self.selected_lines_text())
+    }
+
+    /// Text selection with the mouse: drag, Shift+click, double- and triple-click.
+    fn select_text(
+        &mut self,
+        ui: &egui::Ui,
+        palette: &AppPalette,
+        resp: &egui::Response,
+        top: f32,
+        code_x: f32,
+    ) {
+        let shift = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            let at = self.text_pos(ui, palette, origin, top, code_x);
+            match self.text_selection.as_mut() {
+                Some(sel) if shift => sel.head = at,
+                _ => self.text_selection = Some(TextSelection::at(at)),
+            }
+            resp.request_focus();
+        } else if resp.dragged()
+            && let Some(pos) = resp.interact_pointer_pos()
+            && self.text_selection.is_some()
+        {
+            let at = self.text_pos(ui, palette, pos, top, code_x);
+            if let Some(sel) = self.text_selection.as_mut() {
+                sel.head = at;
+            }
+            // Keep extending past the edge of the viewport.
+            let clip = ui.clip_rect();
+            if pos.y < clip.top() + LINE_H || pos.y > clip.bottom() - LINE_H {
+                ui.scroll_to_rect(Rect::from_center_size(pos, Vec2::splat(1.0)), None);
+            }
+        } else if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let at = self.text_pos(ui, palette, pos, top, code_x);
+            let text = self.line_text(at.row).unwrap_or("");
+            let (from, to) = if resp.triple_clicked() {
+                (0, text.chars().count())
+            } else if resp.double_clicked() {
+                word_bounds(text, at.col)
+            } else {
+                (at.col, at.col)
+            };
+            self.text_selection = match self.text_selection {
+                Some(sel) if shift && from == to => Some(TextSelection {
+                    anchor: sel.anchor,
+                    head: at,
+                }),
+                _ => Some(TextSelection {
+                    anchor: TextPos {
+                        row: at.row,
+                        col: from,
+                    },
+                    head: TextPos {
+                        row: at.row,
+                        col: to,
+                    },
+                }),
+            };
+            resp.request_focus();
+        }
     }
 
     fn row_galley(&mut self, ui: &egui::Ui, row: usize, palette: &AppPalette) -> Arc<Galley> {
@@ -425,9 +603,11 @@ impl VirtualDiffView {
         let content_w = gutter + (3.0 + self.max_chars as f32) * char_w + 24.0;
 
         let selectable = mode != DiffMode::Commit;
-        if selectable && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.selection = None;
+            self.text_selection = None;
         }
+        let selection_bg = palette.accent.gamma_multiply(0.35);
         let mut area = ScrollArea::both()
             .id_salt(self.id_salt)
             .drag_to_scroll(false)
@@ -455,6 +635,7 @@ impl VirtualDiffView {
                     };
                     if let Some(pos) = pressed_at {
                         self.click_row(self.row_at(pos.y - block.top()), modifiers);
+                        resp.request_focus();
                     } else if resp.dragged()
                         && let Some(pos) = resp.interact_pointer_pos()
                         && let Some(anchor) = self.selection.as_ref().map(|s| s.anchor)
@@ -465,6 +646,31 @@ impl VirtualDiffView {
                         if pos.y < clip.top() + LINE_H || pos.y > clip.bottom() - LINE_H {
                             ui.scroll_to_rect(Rect::from_center_size(pos, Vec2::splat(1.0)), None);
                         }
+                    }
+                } else {
+                    let code_x = block.left() + gutter + 1.0;
+                    self.select_text(ui, palette, &resp, block.top(), code_x);
+                    let over_code = resp.hover_pos().is_some_and(|p| {
+                        p.x >= ui.clip_rect().left() + gutter
+                            && self.line_text(self.row_at(p.y - block.top())).is_some()
+                    });
+                    if over_code {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                    }
+                }
+                if resp.has_focus() {
+                    let (copy, all) = ui.input(|i| {
+                        let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                        (copy, i.modifiers.command && i.key_pressed(egui::Key::A))
+                    });
+                    if all && !selectable {
+                        self.text_selection = Some(TextSelection {
+                            anchor: TextPos { row: 0, col: 0 },
+                            head: self.text_end(),
+                        });
+                    }
+                    if copy && let Some(text) = self.copy_text() {
+                        ui.ctx().copy_text(text);
                     }
                 }
                 let clip = ui.clip_rect();
@@ -537,6 +743,17 @@ impl VirtualDiffView {
                                 }
                             }
                             let at = Pos2::new(block.left() + gutter + 1.0, y);
+                            if let Some((from, to)) = self.text_span(row) {
+                                let x = |col: usize| {
+                                    let cursor = egui::text::CCursor::new(col + MARKER_CHARS);
+                                    at.x + galley.pos_from_ccursor(cursor).left()
+                                };
+                                let len = l.content.chars().count();
+                                // A selected line break shows as a little extra past the end.
+                                let right = to.map_or(x(len) + char_w * 0.6, x);
+                                let span = Rect::from_x_y_ranges(x(from)..=right, rect.y_range());
+                                code_painter.rect_filled(span, 0.0, selection_bg);
+                            }
                             code_painter.galley(at, galley, palette.text_primary);
                         }
                     }
@@ -560,6 +777,18 @@ impl VirtualDiffView {
                     self.menu_row = Some(self.row_at(pos.y - block.top()));
                 }
                 resp.context_menu(|ui| {
+                    if let Some(text) = self.copy_text() {
+                        let label = if self.text_selection.is_some_and(|s| s.range().is_some()) {
+                            "Copy"
+                        } else {
+                            "Copy selected lines"
+                        };
+                        if ui.button(label).clicked() {
+                            ui.ctx().copy_text(text);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                    }
                     if let Some(s) = self.selection.as_ref()
                         && selectable
                         && let Some(patch) = self
@@ -659,6 +888,40 @@ fn file_header_job(f: &DiffFile, palette: &AppPalette) -> LayoutJob {
     job
 }
 
+/// Characters a line's galley has before its content: the marker between two spaces.
+const MARKER_CHARS: usize = 3;
+
+/// Characters `from..to` of `s`, or `from..` when `to` is `None`.
+fn char_slice(s: &str, from: usize, to: Option<usize>) -> String {
+    let chars = s.chars().skip(from);
+    match to {
+        Some(to) => chars.take(to.saturating_sub(from)).collect(),
+        None => chars.collect(),
+    }
+}
+
+/// The word around character `col` of `s` (letters, digits and `_`), else that one character.
+fn word_bounds(s: &str, col: usize) -> (usize, usize) {
+    let chars: Vec<char> = s.chars().collect();
+    let Some(&c) = chars.get(col.min(chars.len().saturating_sub(1))) else {
+        return (0, 0);
+    };
+    let col = col.min(chars.len() - 1);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    if !word(c) {
+        return (col, col + 1);
+    }
+    let start = chars[..col]
+        .iter()
+        .rposition(|&c| !word(c))
+        .map_or(0, |i| i + 1);
+    let end = chars[col..]
+        .iter()
+        .position(|&c| !word(c))
+        .map_or(chars.len(), |i| col + i);
+    (start, end)
+}
+
 fn line_job(line: &DiffLine, palette: &AppPalette) -> LayoutJob {
     let mut job = LayoutJob::default();
     let (marker, base) = match line.kind {
@@ -722,5 +985,93 @@ fn syntax_color(p: &AppPalette, kind: SyntaxKind) -> Color32 {
         SyntaxKind::Comment => p.syn_comment,
         SyntaxKind::Macro => p.syn_macro,
         SyntaxKind::Variable => p.syn_variable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git_core::{DiffHunk, FileChangeKind};
+
+    fn view(lines: &[&str]) -> VirtualDiffView {
+        let line = |s: &&str| DiffLine {
+            kind: DiffLineKind::Context,
+            old_lineno: Some(1),
+            new_lineno: Some(1),
+            content: (*s).to_string(),
+            spans: Vec::new(),
+        };
+        let hunk = |lines: &[&str]| DiffHunk {
+            header: "@@".into(),
+            old_start: 1,
+            old_lines: 1,
+            new_start: 1,
+            new_lines: 1,
+            lines: lines.iter().map(line).collect(),
+            raw_patch: String::new(),
+        };
+        let (first, second) = lines.split_at(lines.len() / 2);
+        let file = DiffFile {
+            old_path: None,
+            new_path: Some("a.md".into()),
+            display_path: "a.md".into(),
+            kind: FileChangeKind::Modified,
+            is_binary: false,
+            truncated: false,
+            omitted: false,
+            language: None,
+            additions: 0,
+            deletions: 0,
+            hunks: vec![hunk(first), hunk(second)],
+        };
+        VirtualDiffView::new(vec![Arc::new(file)], None, "test")
+    }
+
+    fn select(v: &mut VirtualDiffView, a: (usize, usize), b: (usize, usize)) {
+        v.text_selection = Some(TextSelection {
+            anchor: TextPos { row: a.0, col: a.1 },
+            head: TextPos { row: b.0, col: b.1 },
+        });
+    }
+
+    #[test]
+    fn selected_text_spans_lines_and_skips_headers() {
+        // Rows: 0 file, 1 hunk, 2 "Cây Thông", 3 "Noel", 4 hunk, 5 "a | b", 6 "end".
+        let mut v = view(&["Cây Thông", "Noel", "a | b", "end"]);
+        select(&mut v, (2, 4), (2, 9));
+        assert_eq!(v.selected_text().as_deref(), Some("Thông"));
+        // Backwards drag gives the same text.
+        select(&mut v, (5, 3), (2, 4));
+        assert_eq!(v.selected_text().as_deref(), Some("Thông\nNoel\na |"));
+        select(&mut v, (0, 0), (6, 3));
+        assert_eq!(
+            v.selected_text().as_deref(),
+            Some("Cây Thông\nNoel\na | b\nend")
+        );
+        select(&mut v, (3, 2), (3, 2));
+        assert_eq!(v.selected_text(), None);
+        assert_eq!(v.text_end(), TextPos { row: 6, col: 3 });
+    }
+
+    #[test]
+    fn spans_mark_the_selected_part_of_each_row() {
+        let mut v = view(&["Cây Thông", "Noel", "a | b", "end"]);
+        select(&mut v, (2, 4), (5, 1));
+        assert_eq!(v.text_span(1), None);
+        assert_eq!(v.text_span(2), Some((4, None)));
+        assert_eq!(v.text_span(3), Some((0, None)));
+        assert_eq!(v.text_span(4), None);
+        assert_eq!(v.text_span(5), Some((0, Some(1))));
+        assert_eq!(v.text_span(6), None);
+    }
+
+    #[test]
+    fn words_and_slices() {
+        assert_eq!(word_bounds("nộp pool_K 16038", 6), (4, 10));
+        assert_eq!(word_bounds("a | b", 2), (2, 3));
+        assert_eq!(word_bounds("abc", 99), (0, 3));
+        assert_eq!(word_bounds("", 0), (0, 0));
+        assert_eq!(char_slice("Gậy Noel", 1, Some(3)), "ậy");
+        assert_eq!(char_slice("Gậy Noel", 4, None), "Noel");
     }
 }

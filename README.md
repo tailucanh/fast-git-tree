@@ -127,8 +127,16 @@ Trong **File Status**, chọn một file rồi trong diff:
 - Nút trên header của hunk đổi thành **Stage N Line(s)** / **Discard N Line(s)** (danh sách Unstaged) hoặc **Unstage N Line(s)** (danh sách Staged). Menu chuột phải cũng có các lệnh này.
 - File bị cắt bớt vì quá dài thì hunk cuối không stage được từng phần.
 
+## Copy chữ trong diff
+
+Trong diff của một commit (History, Search):
+
+- Kéo chuột để bôi đen chữ, kể cả qua nhiều dòng và nhiều hunk; nháy đúp chọn một từ, nháy ba lần chọn cả dòng; **Shift+click** kéo dài vùng chọn; **Ctrl+A** chọn hết.
+- **Ctrl+C** hoặc chuột phải → **Copy** để copy. Chỉ copy nội dung code (không kèm số dòng, dấu `+`/`-` hay tiêu đề hunk); tab đã đổi thành dấu cách như lúc hiển thị.
+- Trong **File Status**, click vẫn để chọn dòng cần stage; **Ctrl+C** copy các dòng đang chọn.
+
 ## Còn lại / gợi ý bước sau
 
-- Chưa có so với SourceTree: Git LFS, subtree, custom actions, bookmarks sidebar, tạo/áp dụng patch, archive, external diff/merge tool, tạo pull request, ảnh Gravatar.
+- Chưa có so với SourceTree: Git LFS, subtree, custom actions, bookmarks sidebar, ảnh Gravatar.
 - Diff viewer: chưa có chế độ side-by-side, chưa tìm kiếm trong diff. Vùng chọn dòng chỉ nằm trong một hunk.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms); có thể cache theo repo trong luồng read nếu cần nhanh hơn nữa.

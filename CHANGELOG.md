@@ -1,5 +1,11 @@
 # Changelog
 
+## Chưa phát hành
+
+### Mới
+
+- Bôi đen và copy chữ trong diff của commit: kéo chuột qua nhiều dòng, nháy đúp chọn từ, nháy ba lần chọn dòng, Shift+click, Ctrl+A, Ctrl+C và mục **Copy** ở menu chuột phải. Trong File Status, Ctrl+C copy các dòng đang chọn để stage.
+
 ## 0.2.0 - 2026-12-17
 
 Giao diện mới theo bố cục SourceTree, và những lệnh git còn thiếu ở bản đầu.
