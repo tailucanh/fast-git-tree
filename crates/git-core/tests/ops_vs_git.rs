@@ -366,6 +366,38 @@ fn git_flow_accepts_our_setup() {
 }
 
 #[test]
+fn git_lfs_tracks_and_untracks() {
+    let (_tmp, work) = fixture();
+    if GitEngine::run_git_cli(&work, &["lfs", "version"]).is_err() {
+        return; // Git LFS is not installed here
+    }
+    assert!(!GitEngine::lfs_ready(&work));
+    run_all(
+        &work,
+        &ops::lfs_changes(true, &["*.bin".into(), "big data/*".into()], &[]),
+    );
+    assert!(GitEngine::lfs_ready(&work));
+    let attributes = std::fs::read_to_string(work.join(".gitattributes")).expect("read");
+    let mut patterns = ops::lfs_patterns(&attributes);
+    // git lfs writes the patterns of one command in no fixed order.
+    patterns.sort();
+    assert_eq!(patterns, ["*.bin", "big[[:space:]]data/*"]);
+    commit_file(&work, "x.bin", "binary\n", "lfs file");
+    assert_eq!(git(&work, &["lfs", "ls-files", "--name-only"]), "x.bin");
+    // The repository's object holds a pointer, not the content.
+    assert!(git(&work, &["cat-file", "-p", "HEAD:x.bin"]).starts_with("version https://git-lfs"));
+    run_all(&work, &ops::lfs_changes(false, &[], &["*.bin".into()]));
+    let attributes = std::fs::read_to_string(work.join(".gitattributes")).expect("read");
+    assert_eq!(ops::lfs_patterns(&attributes), ["big[[:space:]]data/*"]);
+    // A pattern as the file spells it can be untracked too.
+    let listed = ops::lfs_patterns(&attributes);
+    run_all(&work, &ops::lfs_changes(false, &[], &listed));
+    let attributes = std::fs::read_to_string(work.join(".gitattributes")).expect("read");
+    assert!(ops::lfs_patterns(&attributes).is_empty(), "{attributes}");
+    run(&work, &ops::lfs("prune")).expect("prune");
+}
+
+#[test]
 fn discard_and_unstage_take_names_literally() {
     let (_tmp, work) = fixture();
     for name in ["[id].tsx", "i.tsx"] {

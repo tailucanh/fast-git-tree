@@ -31,6 +31,8 @@ pub enum Cmd {
     Dialog(Box<Dialog>),
     /// The git-flow dialog (reads the repository's configuration first).
     GitFlow,
+    /// The Git LFS Track / Untrack sheet (reads `.gitattributes` first).
+    GitLfs,
     /// Discard the selected files, or everything when none is selected.
     Discard,
     /// Run an action on the active repository; the label is shown in the progress sheet.

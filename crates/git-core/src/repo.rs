@@ -88,6 +88,22 @@ impl GitEngine {
     }
 
     /// Values of `keys` in the repository's effective configuration; unset keys are left out.
+    /// True when the repository's pre-push hook runs Git LFS, i.e. `git lfs install` was run
+    /// for it (or it was cloned with LFS set up).
+    pub fn lfs_ready(path: &Path) -> bool {
+        let Ok(repo) = Self::open_repo(path) else {
+            return false;
+        };
+        let base = repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf();
+        let hooks = repo
+            .config()
+            .ok()
+            .and_then(|c| c.get_path("core.hooksPath").ok());
+        let hooks = hooks.map_or_else(|| repo.commondir().join("hooks"), |p| base.join(p));
+        let hook = std::fs::read_to_string(hooks.join("pre-push")).unwrap_or_default();
+        hook.contains("git lfs") || hook.contains("git-lfs")
+    }
+
     pub fn config_values(path: &Path, keys: &[&str]) -> HashMap<String, String> {
         let Ok(config) = Self::open_repo(path).and_then(|r| Ok(r.config()?)) else {
             return HashMap::new();

@@ -6,6 +6,7 @@
 
 - Bôi đen và copy chữ trong diff của commit: kéo chuột qua nhiều dòng, nháy đúp chọn từ, nháy ba lần chọn dòng, Shift+click, Ctrl+A, Ctrl+C và mục **Copy** ở menu chuột phải. Trong File Status, Ctrl+C copy các dòng đang chọn để stage.
 - Custom actions như SourceTree (Tools → Custom Actions…): chạy chương trình của bạn với `$REPO`, `$SHA`, `$FILE`, từ menu Actions hoặc menu chuột phải của commit và file; chạy trong khung tiến trình (hiện kết quả in ra) hoặc trong cửa sổ riêng.
+- Git LFS (Repository → Git LFS): track / untrack pattern, cài LFS cho riêng repo (`git lfs install --local`), fetch / pull / prune nội dung LFS.
 - Tìm trong diff (Ctrl+F): không phân biệt hoa thường, tô mọi chỗ khớp, Enter / F3 / Shift+F3 để đi qua từng chỗ, diff tự cuộn tới chỗ đang xem.
 
 ### Hiệu năng

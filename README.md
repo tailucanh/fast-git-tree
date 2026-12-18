@@ -151,8 +151,16 @@ Như SourceTree: chạy script hoặc chương trình của bạn trên repo đa
 - Mặc định action chạy trong khung tiến trình như lệnh git (có nút Cancel); xong mà có in ra gì thì hiện kết quả, có nút copy. Chọn **Open in a separate window** để chạy trong cửa sổ riêng (chương trình dòng lệnh có console riêng).
 - Lưu trong `settings.txt`, mỗi action một dòng `action=`.
 
+## Git LFS
+
+Cần cài [Git LFS](https://git-lfs.com) (Git for Windows đã kèm sẵn).
+
+- **Repository → Git LFS → Track / Untrack Files…**: danh sách pattern đang lưu bằng LFS (lấy từ `.gitattributes`), bỏ chọn một pattern để thôi lưu bằng LFS, ô **Track** để thêm pattern (cách nhau bằng dấu cách, ví dụ `*.psd assets/video/**`). Repo chưa cài LFS thì ô **Set Git LFS up for this repository** được chọn sẵn: chạy `git lfs install --local`, chỉ cài hook và filter cho repo này, không đụng cấu hình git chung.
+- Thay đổi nằm trong `.gitattributes`: commit file này để người khác cũng nhận được.
+- **Fetch / Pull / Prune LFS Content** chạy `git lfs fetch`, `git lfs pull`, `git lfs prune` trong khung tiến trình.
+
 ## Còn lại / gợi ý bước sau
 
-- Chưa có so với SourceTree: Git LFS, subtree, bookmarks sidebar, ảnh Gravatar.
+- Chưa có so với SourceTree: subtree, bookmarks sidebar, ảnh Gravatar.
 - Vùng chọn dòng để stage chỉ nằm trong một hunk. Không làm diff side-by-side, vì SourceTree cũng không có.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms). Chưa cache, vì phần lợi nhỏ mà dễ đọc trạng thái cũ khi repo đổi từ bên ngoài.

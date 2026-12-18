@@ -496,6 +496,24 @@ fn repository_menu(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
     if item(ui, repo, "Git-flow…", None) {
         cmds.push(Cmd::GitFlow);
     }
+    ui.add_enabled_ui(repo, |ui| {
+        ui.menu_button("Git LFS", |ui| {
+            ui.set_min_width(200.0);
+            if item(ui, true, "Track / Untrack Files…", None) {
+                cmds.push(Cmd::GitLfs);
+            }
+            ui.separator();
+            for (verb, text) in [
+                ("fetch", "Fetch LFS Content"),
+                ("pull", "Pull LFS Content"),
+                ("prune", "Prune LFS Content"),
+            ] {
+                if item(ui, has_remote || verb == "prune", text, None) {
+                    cmds.push(Cmd::git(text, ops::lfs(verb)));
+                }
+            }
+        });
+    });
 }
 
 /// The external diff of the one file selected in the view shown.

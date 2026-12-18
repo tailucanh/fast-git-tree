@@ -457,9 +457,57 @@ pub fn flow_finish(kind: &str, name: &str) -> Vec<String> {
     }
 }
 
+/// Git LFS: the changes of the Track / Untrack sheet. `install` sets LFS up for this
+/// repository only (hooks and filters; git's global configuration is left alone).
+pub fn lfs_changes(install: bool, track: &[String], untrack: &[String]) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    if install {
+        out.push(args(&["lfs", "install", "--local"]));
+    }
+    for (verb, patterns) in [("track", track), ("untrack", untrack)] {
+        if !patterns.is_empty() {
+            let mut command = args(&["lfs", verb, "--"]);
+            command.extend(patterns.iter().cloned());
+            out.push(command);
+        }
+    }
+    out
+}
+
+/// `fetch`, `pull` or `prune` of the LFS content.
+pub fn lfs(verb: &str) -> Vec<String> {
+    args(&["lfs", verb])
+}
+
+/// Patterns stored in LFS, from the text of a `.gitattributes` file.
+pub fn lfs_patterns(gitattributes: &str) -> Vec<String> {
+    let lines = gitattributes.lines().map(str::trim);
+    let lines = lines.filter(|l| !l.starts_with('#'));
+    lines
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let pattern = words.next()?;
+            words
+                .any(|w| w == "filter=lfs")
+                .then(|| pattern.to_string())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lfs_patterns_come_from_gitattributes() {
+        let text = "# images\n*.psd filter=lfs diff=lfs merge=lfs -text\n*.txt text\n\
+                    \n  assets/** filter=lfs diff=lfs merge=lfs -text\n";
+        assert_eq!(lfs_patterns(text), ["*.psd", "assets/**"]);
+        assert!(lfs_changes(false, &[], &[]).is_empty());
+        let all = lfs_changes(true, &["*.bin".into()], &["*.psd".into()]);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[1], ["lfs", "track", "--", "*.bin"]);
+    }
 
     #[test]
     fn names_that_look_like_options_or_break_refs_are_refused() {

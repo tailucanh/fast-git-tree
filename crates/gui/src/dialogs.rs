@@ -38,6 +38,37 @@ pub enum Dialog {
     Rebase(RebaseDialog),
     Patch(PatchDialog),
     Actions(ActionsDialog),
+    Lfs(LfsDialog),
+}
+
+/// Git LFS: the patterns stored in LFS, those to add, and whether to set LFS up.
+#[derive(Debug, Clone)]
+pub struct LfsDialog {
+    /// Each pattern of `.gitattributes` and whether it stays.
+    patterns: Vec<(String, bool)>,
+    new: String,
+    install: bool,
+    ready: bool,
+}
+
+impl LfsDialog {
+    pub fn new(patterns: Vec<String>, ready: bool) -> Self {
+        Self {
+            patterns: patterns.into_iter().map(|p| (p, true)).collect(),
+            new: String::new(),
+            install: !ready,
+            ready,
+        }
+    }
+
+    /// The commands that make the changes; `None` when nothing changes.
+    fn commands(&self) -> Option<Vec<Vec<String>>> {
+        let track: Vec<String> = self.new.split_whitespace().map(String::from).collect();
+        let gone = self.patterns.iter().filter(|(_, keep)| !keep);
+        let untrack: Vec<String> = gone.map(|(p, _)| p.clone()).collect();
+        let all = ops::lfs_changes(self.install, &track, &untrack);
+        (!all.is_empty()).then_some(all)
+    }
 }
 
 /// The list of custom actions, being edited.
@@ -952,6 +983,15 @@ pub fn show(
         Dialog::Settings(d) => sheet(ctx, p, top, 720.0, "Repository settings", cancel, |ui| {
             settings_ui(ui, p, d, snap)
         }),
+        Dialog::Lfs(d) => sheet(
+            ctx,
+            p,
+            top,
+            560.0,
+            "Git LFS: Track / Untrack Files",
+            cancel,
+            |ui| lfs_ui(ui, p, d, fresh),
+        ),
         Dialog::Flow(d) => sheet(ctx, p, top, 520.0, "Git-flow", cancel, |ui| {
             flow_ui(ui, d, snap, fresh)
         }),
@@ -1683,6 +1723,40 @@ fn actions_ui(ui: &mut Ui, p: &AppPalette, d: &mut ActionsDialog, fresh: bool) -
     finish(ui, "OK", Some(Cmd::SetActions(list)))
 }
 
+fn lfs_ui(ui: &mut Ui, p: &AppPalette, d: &mut LfsDialog, fresh: bool) -> Option<Outcome> {
+    if d.patterns.is_empty() {
+        ui.label("No files are stored in Git LFS yet.");
+    } else {
+        ui.label("Stored in Git LFS (clear a pattern to stop):");
+        egui::Frame::group(ui.style())
+            .fill(p.bg_card)
+            .show(ui, |ui| {
+                crate::widgets::scroll(ui, |ui, plain| {
+                    ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        plain.apply(ui);
+                        ui.set_width(ui.available_width());
+                        for (pattern, keep) in &mut d.patterns {
+                            ui.checkbox(keep, pattern.as_str());
+                        }
+                    })
+                });
+            });
+    }
+    ui.add_space(4.0);
+    field(ui, "Track:", 50.0, |ui| text(ui, &mut d.new, fresh));
+    let hint = "Patterns separated by spaces, e.g. *.psd assets/video/**. The changes go to \
+                .gitattributes: commit it so others get them too.";
+    ui.label(RichText::new(hint).color(p.text_muted).size(11.0));
+    if d.ready {
+        ui.checkbox(&mut d.install, "Set Git LFS up again for this repository");
+    } else {
+        let label = "Set Git LFS up for this repository (hooks and filters, this repository only)";
+        ui.checkbox(&mut d.install, label);
+    }
+    let cmd = d.commands().map(|all| Cmd::git_all("Git LFS", all));
+    finish(ui, "OK", cmd)
+}
+
 fn clone_ui(ui: &mut Ui, d: &mut CloneDialog, fresh: bool) -> Option<Outcome> {
     let w = 120.0;
     field(ui, "Source Path / URL:", w, |ui| {
@@ -1730,6 +1804,23 @@ fn name_from_url(url: &str) -> String {
 mod tests {
     use super::*;
     use git_core::{RemoteInfo, RepoStatus};
+
+    #[test]
+    fn lfs_sheet_tracks_untracks_and_sets_up() {
+        let mut d = LfsDialog::new(vec!["*.psd".into(), "*.zip".into()], true);
+        assert_eq!(d.commands(), None);
+        d.patterns[1].1 = false;
+        d.new = " *.bin   video/** ".into();
+        let all = d.commands().unwrap_or_default();
+        assert_eq!(all[0], ["lfs", "track", "--", "*.bin", "video/**"]);
+        assert_eq!(all[1], ["lfs", "untrack", "--", "*.zip"]);
+        // Not set up yet: the sheet offers it, checked.
+        let fresh = LfsDialog::new(Vec::new(), false);
+        assert_eq!(
+            fresh.commands().unwrap_or_default()[0],
+            ["lfs", "install", "--local"]
+        );
+    }
 
     fn snap() -> RepoSnapshot {
         let branch = |name: &str, upstream: Option<&str>| RefLabel {

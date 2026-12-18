@@ -1008,6 +1008,12 @@ impl FastGitTreeApp {
                 });
                 self.worker.run_mutation(label, repo, action);
             }
+            Cmd::GitLfs => {
+                let attributes = std::fs::read_to_string(repo.join(".gitattributes"));
+                let patterns = ops::lfs_patterns(&attributes.unwrap_or_default());
+                let d = dialogs::LfsDialog::new(patterns, GitEngine::lfs_ready(&repo));
+                self.cmds.push(Cmd::dialog(Dialog::Lfs(d)));
+            }
             Cmd::GitFlow => {
                 if let Some(snap) = &tab.snapshot {
                     let config = GitEngine::config_values(&repo, &dialogs::FLOW_KEYS);
