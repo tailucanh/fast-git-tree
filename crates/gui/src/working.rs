@@ -571,8 +571,14 @@ pub fn diff(ui: &mut Ui, tab: &mut RepoTab, cx: &mut Cx<'_>) {
     });
 }
 
-/// A coloured square with the author's initial, in place of a picture fetched from the web.
-pub fn avatar(painter: &egui::Painter, rect: Rect, name: &str) {
+/// The author's Gravatar picture when pictures are on and it has arrived, else a coloured
+/// square with the initial.
+pub fn avatar(painter: &egui::Painter, rect: Rect, name: &str, email: &str) {
+    if let Some(face) = crate::gravatar::face(painter.ctx(), email) {
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(face.id(), rect, uv, Color32::WHITE);
+        return;
+    }
     const COLORS: [u32; 6] = [0x0065ff, 0x00875a, 0x5243aa, 0xbf2600, 0x008da6, 0xb65c02];
     let sum: usize = name.bytes().map(usize::from).sum();
     let c = COLORS[sum % COLORS.len()];
@@ -600,7 +606,7 @@ fn composer(ui: &mut Ui, tab: &mut RepoTab, snap: &RepoSnapshot, cx: &mut Cx<'_>
     } else {
         format!("{} <{}>", snap.user_name, snap.user_email)
     };
-    avatar(ui.painter(), face, &snap.user_name);
+    avatar(ui.painter(), face, &snap.user_name, &snap.user_email);
     let at = Pos2::new(left, rect.top() + 20.0);
     let font = fonts::bold(14.0);
     text_at(

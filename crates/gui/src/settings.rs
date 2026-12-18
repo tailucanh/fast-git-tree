@@ -65,6 +65,8 @@ pub struct Settings {
     pub tool: &'static str,
     /// Programs listed in the Custom Actions menus, in order.
     pub actions: Vec<CustomAction>,
+    /// Authors' pictures from gravatar.com (sends hashed e-mail addresses there).
+    pub gravatar: bool,
 }
 
 impl Default for Settings {
@@ -87,6 +89,7 @@ impl Default for Settings {
             full_output: false,
             tool: "",
             actions: Vec::new(),
+            gravatar: false,
         }
     }
 }
@@ -109,6 +112,7 @@ impl Settings {
                 "tag_labels" => s.tag_labels = on,
                 "maximized" => s.maximized = on,
                 "full_output" => s.full_output = on,
+                "gravatar" => s.gravatar = on,
                 "action" => s.actions.extend(CustomAction::from_line(value)),
                 "tool" => {
                     let known = git_core::ops::TOOLS.iter().find(|(name, _)| *name == value);
@@ -170,6 +174,7 @@ impl Settings {
             format!("tag_labels={}", bit(self.tag_labels)),
             format!("maximized={}", bit(self.maximized)),
             format!("full_output={}", bit(self.full_output)),
+            format!("gravatar={}", bit(self.gravatar)),
             format!("auto_fetch={}", self.auto_fetch),
             format!("tool={}", self.tool),
             format!("column.date={}", self.columns.date),
@@ -235,6 +240,7 @@ mod tests {
             maximized: true,
             auto_fetch: 0,
             full_output: true,
+            gravatar: true,
             window: [1500.0, 980.0],
             ..Default::default()
         };

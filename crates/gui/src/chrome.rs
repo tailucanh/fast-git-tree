@@ -407,6 +407,14 @@ fn menus_ui(ui: &mut Ui, f: &Frame<'_>, cmds: &mut Vec<Cmd>) {
                 }
             }
         });
+        let label = "Gravatar Pictures";
+        let mut on = f.settings.gravatar;
+        let tip = "Shows authors' pictures from gravatar.com. Each author's e-mail address is \
+                   sent there as a SHA-256 hash, which can be matched against known addresses.";
+        if ui.checkbox(&mut on, label).on_hover_text(tip).clicked() {
+            cmds.push(Cmd::ToggleGravatar);
+            ui.close_menu();
+        }
         ui.menu_button("Check Remotes for Updates", |ui| {
             for minutes in [0, 5, 10, 30, 60] {
                 let text = match minutes {

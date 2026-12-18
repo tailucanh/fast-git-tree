@@ -10,6 +10,7 @@ mod diff_view;
 mod file_tree;
 mod fonts;
 mod graph_painter;
+mod gravatar;
 mod history;
 mod home;
 mod icons;

@@ -639,7 +639,7 @@ fn details(
             };
             let face = egui::Pos2::new(ui.max_rect().right() - 42.0, ui.max_rect().top() + 2.0);
             let face = Rect::from_min_size(face, Vec2::splat(40.0));
-            working::avatar(ui.painter(), face, &c.author_name);
+            working::avatar(ui.painter(), face, &c.author_name, &c.author_email);
             ui.scope(|ui| {
                 ui.set_max_width(ui.available_width() - 48.0);
                 line(ui, "Commit:", &format!("{} [{}]", c.oid, c.short_oid));

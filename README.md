@@ -167,8 +167,15 @@ Cần cài [Git LFS](https://git-lfs.com) (Git for Windows đã kèm sẵn).
 - Danh sách subtree đã liên kết, mỗi cái có **Pull** (`git subtree pull`), **Push…** (`git subtree push`, hỏi lại trước khi đẩy lên nguồn) và **Unlink** (chỉ quên liên kết, file vẫn giữ).
 - Liên kết lưu trong cấu hình git của repo (`subtree.<thư mục>.url`, `.branch`, `.squash`), không lưu trong app.
 
+## Ảnh Gravatar (tuỳ chọn, mặc định tắt)
+
+**Tools → Gravatar Pictures** hiện ảnh tác giả từ gravatar.com ở phần chi tiết commit và ô viết commit.
+
+- Khi bật, mỗi địa chỉ e-mail được gửi tới gravatar.com dưới dạng mã băm SHA-256 (không gửi e-mail gốc). Mã băm vẫn có thể bị dò ngược nếu ai đó có sẵn danh sách e-mail, nên tuỳ chọn này mặc định tắt và khi tắt app không gửi gì.
+- Ảnh tải ở luồng nền bằng `curl` của hệ thống (Windows 10 trở lên có sẵn) và được giữ 7 ngày trong thư mục `avatars` cạnh `settings.txt`. Ai không có ảnh hoặc không có mạng thì vẫn hiện ô màu với chữ cái đầu.
+
 ## Còn lại / gợi ý bước sau
 
-- Chưa có so với SourceTree: bookmarks sidebar, ảnh Gravatar.
+- Chưa có so với SourceTree: bookmarks sidebar (danh sách repo ở tab New tab đã thay được phần lớn).
 - Vùng chọn dòng để stage chỉ nằm trong một hunk. Không làm diff side-by-side, vì SourceTree cũng không có.
 - Mỗi request đọc mở lại `Repository` (~1–3 ms). Chưa cache, vì phần lợi nhỏ mà dễ đọc trạng thái cũ khi repo đổi từ bên ngoài.

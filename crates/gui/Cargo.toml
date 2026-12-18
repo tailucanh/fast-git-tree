@@ -17,4 +17,6 @@ crossbeam-channel = "0.5"
 eframe = "0.31"
 egui = "0.31"
 git-core = { path = "../git-core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.15"
+sha2 = "0.10"

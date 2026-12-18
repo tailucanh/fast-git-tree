@@ -27,6 +27,8 @@ pub enum Cmd {
     ToggleTheme,
     ToggleBranchLabels,
     ToggleTagLabels,
+    /// Authors' pictures from Gravatar.
+    ToggleGravatar,
     ToggleActivity,
     Dialog(Box<Dialog>),
     /// The git-flow dialog (reads the repository's configuration first).

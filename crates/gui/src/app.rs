@@ -788,6 +788,7 @@ impl FastGitTreeApp {
             }
             Cmd::ToggleBranchLabels => self.settings.branch_labels ^= true,
             Cmd::ToggleTagLabels => self.settings.tag_labels ^= true,
+            Cmd::ToggleGravatar => self.settings.gravatar ^= true,
             Cmd::ToggleActivity => self.show_activity_log ^= true,
             Cmd::Dialog(d) => {
                 self.dialog = Some(*d);
@@ -1187,6 +1188,7 @@ impl FastGitTreeApp {
     fn frame_ui(&mut self, ctx: &egui::Context) {
         widgets::note_clicks(ctx);
         crate::custom::publish(ctx, &self.settings.actions);
+        crate::gravatar::frame(ctx, self.settings.gravatar);
         self.poll_worker_and_watchers();
         self.check_remotes(ctx);
         let p = self.palette.clone();
