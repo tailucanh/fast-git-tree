@@ -135,8 +135,14 @@ Trong diff của một commit (History, Search):
 - **Ctrl+C** hoặc chuột phải → **Copy** để copy. Chỉ copy nội dung code (không kèm số dòng, dấu `+`/`-` hay tiêu đề hunk); tab đã đổi thành dấu cách như lúc hiển thị.
 - Trong **File Status**, click vẫn để chọn dòng cần stage; **Ctrl+C** copy các dòng đang chọn.
 
+## Tìm trong diff
+
+- **Ctrl+F** khi chuột ở trên diff (hoặc chuột phải → **Find in diff**) mở thanh tìm ở đầu diff, trong cả History, Search và File Status. Không phân biệt hoa thường.
+- Mọi chỗ khớp tô vàng, chỗ đang xem tô cam; ô bên cạnh ghi `2 / 6`. **Enter** / **F3** sang chỗ kế, **Shift+Enter** / **Shift+F3** về chỗ trước (quay vòng), nút ↑ ↓ làm tương tự. Diff tự cuộn tới chỗ đang xem.
+- **Esc** hoặc nút ✕ để đóng.
+
 ## Còn lại / gợi ý bước sau
 
 - Chưa có so với SourceTree: Git LFS, subtree, custom actions, bookmarks sidebar, ảnh Gravatar.
-- Diff viewer: chưa có chế độ side-by-side, chưa tìm kiếm trong diff. Vùng chọn dòng chỉ nằm trong một hunk.
-- Mỗi request đọc mở lại `Repository` (~1–3 ms); có thể cache theo repo trong luồng read nếu cần nhanh hơn nữa.
+- Vùng chọn dòng để stage chỉ nằm trong một hunk. Không làm diff side-by-side, vì SourceTree cũng không có.
+- Mỗi request đọc mở lại `Repository` (~1–3 ms). Chưa cache, vì phần lợi nhỏ mà dễ đọc trạng thái cũ khi repo đổi từ bên ngoài.

@@ -5,6 +5,7 @@
 ### Mới
 
 - Bôi đen và copy chữ trong diff của commit: kéo chuột qua nhiều dòng, nháy đúp chọn từ, nháy ba lần chọn dòng, Shift+click, Ctrl+A, Ctrl+C và mục **Copy** ở menu chuột phải. Trong File Status, Ctrl+C copy các dòng đang chọn để stage.
+- Tìm trong diff (Ctrl+F): không phân biệt hoa thường, tô mọi chỗ khớp, Enter / F3 / Shift+F3 để đi qua từng chỗ, diff tự cuộn tới chỗ đang xem.
 
 ### Hiệu năng
 
