@@ -7,6 +7,7 @@
 //! click 80,165        also: rclick, dbl, move, drag x0,y0,x1,y1
 //! text some words     typed into the focused field
 //! copy                what Ctrl+C sends
+//! wheel 400,600,0,-120  scroll at x,y by dx,dy points
 //! key Ctrl+Shift+B    egui key names
 //! shot out.bmp
 //! exit
@@ -117,6 +118,19 @@ impl Script {
             "text" => self.frames.push_back(vec![Event::Text(arg.to_string())]),
             // What egui-winit sends for Ctrl+C.
             "copy" => self.frames.push_back(vec![Event::Copy]),
+            "wheel" => {
+                // At x,y: move there, then scroll by dx,dy points.
+                let delta = egui::vec2(
+                    numbers.get(2).copied().unwrap_or(0.0),
+                    numbers.get(3).copied().unwrap_or(0.0),
+                );
+                self.frames.push_back(vec![Event::PointerMoved(at(0))]);
+                self.frames.push_back(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
             "key" => {
                 let mut modifiers = Modifiers::NONE;
                 for part in arg.split('+') {

@@ -306,7 +306,7 @@ pub enum FileCommand {
 #[allow(clippy::too_many_arguments)]
 pub fn show_list(
     ui: &mut egui::Ui,
-    id_salt: &str,
+    id_salt: impl std::hash::Hash,
     palette: &AppPalette,
     mode: ListMode,
     state: &mut TreeState,

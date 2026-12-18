@@ -549,7 +549,7 @@ fn files(
     let key = working::list_key(pane.files.as_ptr() as usize, &query);
     let event = file_tree::show_list(
         ui,
-        pane.id,
+        (pane.id, "files"),
         cx.p,
         cx.settings.list_mode,
         &mut pane.tree,
